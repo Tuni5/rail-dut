@@ -673,7 +673,7 @@ def setup(s: Settings) -> dict:
     """What was measured where and how, for the run record: measuring points, scope settings, loads."""
     import scope as sc
     out = {"loads_ohm": dict(LOADS_OHM), "overhead": dict(OVERHEAD), "probe_hold_s": s.hold_s,
-           "dc": "INA226 x2 (VIN/Iin at the input shunt, VLOAD/Iload at the load shunt, 50 mOhm each)"}
+           "dc": "INA226 x2, 50 mOhm shunts: U5 VIN/Iin at the input shunt R20; U6 Iload at the load-return shunt R21, VLOAD at the LOAD net behind J2"}
     if s.scope_capture:
         out["scope"] = {
             "probes": "10:1, factor set on the scope",

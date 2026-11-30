@@ -612,6 +612,35 @@ def reports():
     return out
 
 
+@app.get("/api/campaign/pdf")
+def campaign_pdf():
+    """All boards in one report (host/campaign.py): counterfeits against the genuine part on CH4, the reference
+    parts across the boards, the measurement chain. A copy goes to reports/."""
+    try:
+        import campaign
+    except ImportError as error:
+        fail(500, f"PDF export needs reportlab: pip install -r requirements.txt ({error})")
+    boards = {}
+    for n in sorted(BOARDS):
+        stamp = board_record(n)
+        if stamp:
+            boards[n] = (stamp, saved_run(stamp))
+    if len(boards) < 2:
+        fail(409, "the campaign report needs at least two measured boards")
+    try:
+        pdf = campaign.build(boards, {n: board_checks(n) for n in boards})
+    except Exception as error:
+        logging.getLogger("rail-dut").exception("campaign report failed")
+        fail(500, f"campaign report failed: {error}")
+    name = "rail-dut_campaign_report.pdf"
+    try:
+        REPORTS_DIR.mkdir(exist_ok=True)
+        (REPORTS_DIR / name).write_bytes(pdf)
+    except OSError as error:
+        logging.getLogger("rail-dut").warning("report copy to %s failed: %s", REPORTS_DIR, error)
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @app.get("/api/runs/{stamp}/pdf")
 def runs_pdf(stamp: str):
     """The board's report in datasheet style (host/report.py), from this run with all merged channels."""

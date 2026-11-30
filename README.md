@@ -69,6 +69,11 @@ with findings, test conditions, electrical characteristics as min/typ/max agains
 characteristics (f_sw, period spread, ripple, efficiency, VLOAD over ILOAD, one column per VIN); with the output
 pad option also ripple (Vpp, RMS), load regulation at the pad and the pad -> load path resistance, the scope pictures
 (VIN x load per channel, plus no load) and all values. From the command line: `python host/report.py runs/<stamp>`.
+The Reports card lists the newest run per board (channels, voltage check, PDF); every exported PDF is also
+written to reports/. "Campaign report" (host/campaign.py) puts all boards in one PDF: the counterfeits on CH4
+against the genuine part on the same position (table, verdict per board, characteristics over VIN), the
+reference parts CH1-CH3 across the boards, the INA226 checks and the method. Command line:
+`python host/campaign.py runs [out.pdf]`.
 Runs from before 2026-11-25 (`<stamp>_rail.jsonl/.csv`,
 `<stamp>_scope/`) are converted with `python host/convert_runs.py`; the old files stay.
 

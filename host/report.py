@@ -117,7 +117,12 @@ def why(err: str) -> str:
 
 
 def fmt(x, n, scale=1.0):
-    return "–" if x is None else f"{x * scale:.{n}f}"
+    if x is None:
+        return "–"
+    v = x * scale
+    if abs(v) < 0.5 * 10 ** -n:       # no "-0.0000": a value that rounds to zero is shown as zero
+        v = 0.0
+    return f"{v:.{n}f}"
 
 
 # ---- data ---------------------------------------------------------------------------------------
@@ -227,7 +232,7 @@ def _axis_top(vmax: float) -> float:
     return top if top >= vmax * 1.05 else top + step
 
 
-def chart(series, title, ylabel, xr, yr, w, h, band=None, log=False, xlabel="ILOAD (A)", hline=None):
+def chart(series, title, ylabel, xr, yr, w, h, band=None, log=False, xlabel="ILOAD (A)", hline=None, xticks=None):
     """One TI-style characteristic: series = [(ch, [(x, y, open_marker)])]; band = (lo, hi, label)."""
     d = Drawing(w, h)
     L, R, B, Tm = 30, 6, 22, 14
@@ -255,7 +260,7 @@ def chart(series, title, ylabel, xr, yr, w, h, band=None, log=False, xlabel="ILO
         d.add(Line(L, Y(v), L + pw, Y(v), strokeColor=GRID, strokeWidth=0.5))
         lab = (f"{v:g}" if not log else (f"{v:g}" if v >= 0.1 else f"{v:.2g}"))
         d.add(String(L - 3, Y(v) - 2.2, lab, fontName=FONT, fontSize=6, fillColor=INK2, textAnchor="end"))
-    for v in _ticks(x0, x1, 4)[0]:
+    for v in (xticks if xticks is not None else _ticks(x0, x1, 4)[0]):
         d.add(Line(X(v), B, X(v), B - 2, strokeColor=INK2, strokeWidth=0.5))
         d.add(String(X(v), B - 9, f"{v:g}", fontName=FONT, fontSize=6, fillColor=INK2, textAnchor="middle"))
     if hline:
@@ -275,13 +280,16 @@ def chart(series, title, ylabel, xr, yr, w, h, band=None, log=False, xlabel="ILO
         pts = [(x, y, o) for x, y, o in pts if x is not None and y is not None]
         if not pts:
             continue
-        col, kind = CH_STYLE[ch]
+        if isinstance(ch, dict):               # a style of its own (campaign report: one series per board)
+            col, kind, width, dash, r = ch["color"], ch["kind"], ch.get("width", 1.4), ch.get("dash"), ch.get("r", 2.1)
+        else:
+            (col, kind), width, dash, r = CH_STYLE[ch], (1.8 if ch == 4 else 1.1), None, (2.3 if ch == 4 else 1.9)
         c = colors.HexColor(col)
         if len(pts) > 1:
-            d.add(PolyLine([v for x, y, _ in pts for v in (X(x), Y(y))], strokeColor=c,
-                           strokeWidth=1.8 if ch == 4 else 1.1))
+            d.add(PolyLine([v for x, y, _ in pts for v in (X(x), Y(y))], strokeColor=c, strokeWidth=width,
+                           strokeDashArray=dash))
         for x, y, o in pts:
-            for m in _marker(kind, X(x), Y(y), 2.3 if ch == 4 else 1.9, c, filled=not o):
+            for m in _marker(kind, X(x), Y(y), r, c, filled=not o):
                 d.add(m)
     return d
 
@@ -425,9 +433,9 @@ def build(data: dict, run_dir: Path, board_info: dict | None = None, checks: lis
         if c["v_out"]:
             findings.append(f"CH{ch} {c['name']}: VLOAD outside {c['vlim'][0]:.3f}–{c['vlim'][2]:.3f} V at "
                             f"{len(c['v_out'])} points.")
-        if c["no_switch_vin"]:
-            findings.append(f"CH{ch} {c['name']}: no switching at all without load at VIN "
-                            f"{', '.join(f'{v:g}' for v in c['no_switch_vin'])} V.")
+        # no switching without load is not listed: the genuine control part on the same position does it too
+        # (pulse skipping with only the indicator LED as load, bench 2026-11-30). It stays in the no-load
+        # pictures and the measured values.
         if ch in rip_high:
             findings.append(f"CH{ch} {c['name']}: output ripple {fmt(c['rip_rms'][0], 1)}–{fmt(c['rip_rms'][2], 1)} mV rms "
                             f"({fmt(c['rip_pp'][0], 0)}–{fmt(c['rip_pp'][2], 0)} mVpp), {rip_high[ch]:.1f}× the other "
@@ -457,8 +465,10 @@ def build(data: dict, run_dir: Path, board_info: dict | None = None, checks: lis
     cond = [
         ("Supply", f"{(data.get('supply') or '–').replace(',', ' ')} · VIN {' / '.join(f'{v:g}' for v in vins)} V"),
         ("Loads", " · ".join(f"{k} {v:g} Ω" for k, v in loads.items()) + " · LOAD1+2 in parallel"),
-        ("DC measurement", (setup.get("dc") or "INA226") + f" · phase {s.get('phase_s', '–')} s, mean after "
-                                                         f"settling · gap {s.get('gap_s', '–')} s"),
+        # own wording, not the run file's: older runs say "VLOAD/Iload at the load shunt", but VLOAD is the LOAD net
+        ("DC measurement", "INA226 × 2, 50 mΩ shunts: U5 VIN and Iin at the input shunt R20; U6 Iload at the "
+                           "load-return shunt R21 and VLOAD at the LOAD net (see VLOAD) · "
+                           f"phase {s.get('phase_s', '–')} s, mean after settling · gap {s.get('gap_s', '–')} s"),
         ("Efficiency", "η = POUT / (PIN − P_LED); P_LED = VIN·(VIN − Vf)/R of the board's indicator LED "
                        f"(R {fmt((setup.get('overhead') or {}).get('r_led_ohm'), 0)} Ω, "
                        f"Vf {fmt((setup.get('overhead') or {}).get('vf_led_v'), 2)} V); η raw without it in the appendix. "

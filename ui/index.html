@@ -384,6 +384,9 @@
     <div class="card-head"><h2>Reports</h2><span class="hint">newest run per board · PDF built on click, a copy goes to reports/</span></div>
     <div class="panel">
       <table id="reports" class="compact"></table>
+      <div class="row" style="margin-top:10px;align-items:center;gap:10px">
+        <a class="btn small" id="campaign-pdf" href="/api/campaign/pdf" download style="text-decoration:none">Campaign report</a>
+        <span class="hint" id="campaign-note"></span></div>
     </div>
   </section>
   <div class="error" id="err"></div>
@@ -765,6 +768,12 @@ async function tick() {
 }
 
 function renderReports(list) {
+  const done = list.filter(b => b.stamp), open = list.filter(b => !b.stamp || b.channels.length < 4 || b.checked.length < 2);
+  $("campaign-pdf").style.pointerEvents = done.length >= 2 ? "" : "none";
+  $("campaign-pdf").style.opacity = done.length >= 2 ? "" : "0.45";
+  $("campaign-note").innerHTML = done.length < 2 ? "needs at least two measured boards"
+    : open.length ? `<span style="color:var(--warn)">incomplete: ${open.map(b => "B" + b.board).join(", ")}</span>`
+    : `all ${list.length} boards · copy to reports/`;
   const warn = t => `<span style="color:var(--warn)">${t}</span>`;
   $("reports").innerHTML = `<tr><th style="text-align:left">Board</th><th style="text-align:left">Run</th><th>CH</th><th>Check</th><th></th></tr>` +
     list.map(b => {
