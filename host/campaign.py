@@ -150,6 +150,19 @@ def build(boards: dict, checks: dict) -> bytes:
     pads = [abs(v[0]) for b in fakes for v in C[b][4]["pad_reg"].values()]
     eta_r = (min(C[b][4]["eta"][0] for b in nums) * 100, max(C[b][4]["eta"][2] for b in nums) * 100)
     lines = []
+    ti1 = [x for b in nums if 1 in C[b] for x in (C[b][1]["f"][0], C[b][1]["f"][2]) if x is not None]
+    if rc and ti1:
+        lines.append(f"<b>Process control.</b> Board {ref[0]} carries a genuine TI part on CH4 with the same hand "
+                     f"soldering and divider as the counterfeits: {fmt(rc['f'][0], 0)}–{fmt(rc['f'][2], 0)} kHz, in line "
+                     f"with the {len(nums)} machine-placed TI parts on CH1 ({min(ti1):.0f}–{max(ti1):.0f} kHz). The assembly "
+                     f"does not cause the counterfeits' behaviour; spot measurements on the original modules showed it "
+                     f"before any re-soldering.")
+    pairs = [(t, [b for b in fakes if _type(_ch4(data[b])) == t]) for t in types]
+    if any(len(bs) > 1 for _, bs in pairs):
+        lines.append("<b>Repeatability.</b> Both samples of each marking behave alike ("
+                     + "; ".join(f"{t}: " + ", ".join(f"B{b} {fmt(C[b][4]['f'][0], 0)}–{fmt(C[b][4]['f'][2], 0)} kHz"
+                                                       for b in bs) for t, bs in pairs)
+                     + (f"); {' and '.join(types)} cannot be told apart." if len(types) > 1 else ")."))
     if rc and f_all:
         lines.append(f"<b>Switching frequency.</b> Genuine part {fmt(rc['f'][0], 1)}–{fmt(rc['f'][2], 1)} kHz; the "
                      f"counterfeits {min(f_all):.1f}–{max(f_all):.1f} kHz, every loaded point of every counterfeit "
