@@ -6,6 +6,7 @@ All computation happens here; the GUI only draws what it receives.
 """
 
 import json
+import contextlib
 import logging
 import time
 import tomllib
@@ -24,16 +25,21 @@ from bench import config
 from bench import config as bench_config
 from bench.psu import PsuError
 from pico import PicoError, PicoLink
-from sequence import PHASE_NAMES, Sampler, Sequencer, Settings, line_regulation, table, to_file
+import sequence
+from sequence import PHASE_NAMES, Sampler, Sequencer, Settings, line_regulation, overhead, table, to_file
 from scope import Scope, analyse
+import discover
 from bench.scope import ScopeError
 from supply import Supply
 
 ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = ROOT / "ui"
 RUNS_DIR = ROOT / "runs"
+REPORTS_DIR = ROOT / "reports"
 BOARD = tomllib.loads((Path(__file__).resolve().parent / "board.toml").read_text())
 CHANNELS = {int(k): v for k, v in BOARD["channels"].items()}
+sequence.OVERHEAD.update(BOARD.get("overhead", {}))
+sequence.LOADS_OHM.update({"LOAD1": BOARD["loads"]["L1"], "LOAD2": BOARD["loads"]["L2"]})
 BOARDS_FILE = Path(__file__).resolve().parent / "boards.json"
 
 
@@ -75,7 +81,7 @@ def sim_scope_state():
     run = seq.run
     if run is not None and run.state in ("running", "waiting") and run.current.get("ch"):
         last = sampler.samples[-1] if sampler.samples else None
-        switching = run.current.get("phase") in ("EN", "L1", "L2", "L12", "discharge")
+        switching = run.current.get("phase") in ("EN", "L0", "L1", "L2", "L12", "STEP", "discharge")
         return (run.current["ch"], (last["vin"] if last else None), switching,
                 (last["iload"] if last else None), (last["vload"] if last else None))
     if pico.port_name == sim.PORT:
@@ -95,9 +101,19 @@ def saved_run(stamp: str) -> dict:
     mtime = runfile.file(RUNS_DIR, stamp).stat().st_mtime
     hit = _saved_cache.get(stamp)
     if hit is None or hit[0] != mtime:
-        hit = (mtime, upgrade_scope(runfile.load(RUNS_DIR, stamp)))
+        hit = (mtime, upgrade(runfile.load(RUNS_DIR, stamp)))
         _saved_cache[stamp] = hit
     return hit[1]
+
+
+def upgrade(data: dict) -> dict:
+    """Saved runs for the GUI with today's evaluation: scope analysis (upgrade_scope) and eta without the
+    LED overhead (rows saved before it get eta_raw, p_led and the corrected eta). Files stay as they are."""
+    upgrade_scope(data)
+    for r in data["rows"]:
+        overhead(r)
+    data["table"] = table(data["rows"], data["settings"]["phases"])
+    return data
 
 
 def upgrade_scope(data: dict) -> dict:
@@ -194,7 +210,7 @@ class RunRequest(BaseModel):
     channels: list[int] = Field(min_length=1)
     use_supply: bool = True
     vin_points: list[float] = [8.0, 16.0, 24.0]
-    phases: list[str] = ["L1", "L2", "L12"]
+    phases: list[str] = ["L0", "L1", "L2", "L12"]
     phase_s: float = Field(2.5, ge=1.0, le=60)
     gap_s: float = Field(1.0, ge=0, le=30)
     jumper_prompt: bool = True
@@ -202,6 +218,9 @@ class RunRequest(BaseModel):
     scope_capture: bool = False
     name: str = Field("", max_length=80)
     board: int | None = None
+    ripple: bool = False
+    load_step: bool = False
+    hold_s: int = Field(0, ge=0, le=10)
 
 
 class BoardRequest(BaseModel):
@@ -220,6 +239,7 @@ class NameRequest(BaseModel):
 class VoltCheck(BaseModel):
     which: str = Field(pattern="^(vin|vload)$")
     dmm: float = Field(gt=0)
+    board: int | None = None      # the board chosen in the GUI: each board has its own INA226s
 
 
 class Proceed(BaseModel):
@@ -242,7 +262,7 @@ def ports():
 def board():
     return {"channels": CHANNELS, "loads": BOARD["loads"], "limits": BOARD["limits"],
             "phases": PHASE_NAMES, "boards": BOARDS, "vin_range": [config.RAIL_MIN_VIN_V, config.RAIL_MAX_VIN_V],
-            "defaults": BOARD["defaults"]}
+            "defaults": BOARD["defaults"], "run_format": runfile.FORMAT, "overhead": sequence.OVERHEAD}
 
 
 @app.post("/api/boards")
@@ -273,7 +293,9 @@ def status(since: int = 0):
                     "iload_offset": run.iload_offset, "t0": run.t0, "plan_s": run.plan_s,
                     "waited_s": round(run.waited_s, 1), "t_end": run.t_end, "saved": False,
                     "channels": run.meta.get("channels") or CHANNELS,
-                    "scope_sim": bool(run.meta.get("scope_sim")), "merge_into": run.merge_into}
+                    "scope_sim": bool(run.meta.get("scope_sim")), "merge_into": run.merge_into,
+                    "sim": run.sim, "recorded": seq.recorded(run), "transients": run.transients,
+                    "hold": run.hold}
     pico_state = None
     if pico.connected and not seq.active:
         try:
@@ -289,7 +311,7 @@ def status(since: int = 0):
                   "default": bench_config.SCOPE_RESOURCE},
         "trip": sampler.trip,
         "iload_offset": sampler.iload_offset,
-        "checks": checks[-6:],
+        "checks": checks,                 # all of them (a few per board); the GUI shows the chosen board's
         "run": run_view,
         "samples": sampler.since(since),
         "next": sampler.count,
@@ -359,13 +381,39 @@ def pico_zero():
         fail(502, error)
 
 
-checks: list[dict] = []
+CHECKS_FILE = RUNS_DIR / "voltage_checks.jsonl"
+
+
+def load_checks() -> list[dict]:
+    """All voltage checks so far (one JSON line each); board_no is the board they were made on."""
+    if not CHECKS_FILE.exists():
+        return []
+    out = []
+    for line in CHECKS_FILE.read_text().splitlines():
+        with contextlib.suppress(ValueError):
+            out.append(json.loads(line))
+    return out
+
+
+def board_checks(board: int | None) -> list[dict]:
+    """The newest VIN and VLOAD check of a board, for its report."""
+    latest = {}
+    for c in load_checks():
+        if board is not None and c.get("board_no") == board:
+            latest[c["which"]] = c
+    return [latest[k] for k in ("vin", "vload") if k in latest]
+
+
+checks: list[dict] = load_checks()
 CHECK_OK_PCT = 0.3     # UT61E 0.1 % + 2 digits plus INA226 0.1 %, with margin
 
 
 @app.post("/api/check/voltage")
 def check_voltage(req: VoltCheck):
-    """Compare the board reading (mean of the last second) with a multimeter value. Nothing is corrected."""
+    """Compare the board reading (mean of the last second) with a multimeter value. Nothing is corrected.
+    Saved with the board chosen in the GUI: each board has its own INA226s."""
+    if BOARDS and req.board not in BOARDS:
+        fail(400, "choose the board first: the check belongs to that board's INA226s")
     try:
         board_v = sampler.mean_last(1.0)[req.which]
     except PicoError as error:
@@ -374,11 +422,12 @@ def check_voltage(req: VoltCheck):
         fail(409, f"board reads {board_v:.3f} V on {req.which.upper()}: supply on? "
                   + ("channel enabled and Load Select set?" if req.which == "vload" else ""))
     dev = (board_v - req.dmm) / req.dmm * 100
-    entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "which": req.which, "board": round(board_v, 4),
+    entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "board_no": req.board, "which": req.which,
+             "board": round(board_v, 4),
              "dmm": req.dmm, "dev_pct": round(dev, 3), "ok": abs(dev) <= CHECK_OK_PCT}
     checks.append(entry)
     RUNS_DIR.mkdir(exist_ok=True)
-    with open(RUNS_DIR / "voltage_checks.jsonl", "a") as f:
+    with open(CHECKS_FILE, "a") as f:
         f.write(json.dumps(entry) + "\n")
     return entry
 
@@ -440,6 +489,17 @@ def scope_connect(req: ConnectRequest):
         fail(502, error)
 
 
+@app.get("/api/scope/scan")
+def scope_scan(subnet: str = ""):
+    """The scope by its IP: the PC's own subnets, the configured address's subnet and an optional one
+    (discover.py). While connected, the connected scope only (its socket is busy)."""
+    if scope.connected:
+        return {"subnets": [], "found": [{"ip": "", "identity": scope.identity, "resource": scope.resource,
+                                          "rtm": True}]}
+    default_ip = bench_config.SCOPE_RESOURCE.split("::")[1] if "::" in bench_config.SCOPE_RESOURCE else ""
+    return discover.scan([default_ip, subnet])
+
+
 @app.post("/api/scope/disconnect")
 def scope_disconnect():
     idle()
@@ -476,6 +536,7 @@ def runs_open(stamp: str):
             "iload_offset": d["iload_offset"], "t0": d["t0"], "plan_s": d["plan_s"], "waited_s": d["waited_s"],
             "t_end": d["t_end"], "saved": True, "channels": d.get("channels") or CHANNELS,
             "scope_sim": bool(d.get("scope_sim")), "repeats": d.get("repeats", []),
+            "transients": d.get("transients", []), "format": d.get("format"),
             "instruments": {"pico": d.get("pico"), "supply": d.get("supply"), "scope": d.get("scope")}}
     return {"run": view, "samples": d["samples"]}
 
@@ -506,7 +567,6 @@ def runs_repeat(stamp: str, req: RepeatRequest):
     if req.ch not in s["channels"]:
         fail(400, f"CH{req.ch} is not part of run {stamp}")
     s["channels"] = [req.ch]
-    s["name"] = f"{s.get('name') or stamp} · CH{req.ch} repeat"
     known = Settings.__dataclass_fields__
     settings = Settings(**{k: v for k, v in s.items() if k in known})
     try:
@@ -514,7 +574,67 @@ def runs_repeat(stamp: str, req: RepeatRequest):
                         or channels_for(settings.board), merge_into=stamp)
     except RuntimeError as error:
         fail(409, error)
-    return {"stamp": run.stamp}
+    return {"stamp": run.stamp, "merge_into": stamp}
+
+
+@app.post("/api/runs/{stamp}/delete")
+def runs_delete(stamp: str):
+    """Move a saved run to runs/_deleted/."""
+    if seq.active and seq.run.stamp == stamp:
+        fail(409, "the run is active")
+    try:
+        dst = runfile.delete(RUNS_DIR, stamp)
+    except (OSError, FileNotFoundError) as error:
+        fail(404, f"no saved run {stamp}: {error}")
+    _saved_cache.pop(stamp, None)
+    if seq.run is not None and seq.run.stamp == stamp:
+        seq.run = None
+    return {"moved_to": str(dst)}
+
+
+@app.get("/api/reports")
+def reports():
+    """Per board of the campaign: its recorded run (the newest of the current format), which channels it
+    holds, whether the voltage check was made, so the GUI lists one board report per board."""
+    out = []
+    for n in sorted(BOARDS):
+        stamp = board_record(n)
+        entry = {"board": n, "ch4": BOARDS[n].get("ch4", ""), "stamp": stamp, "channels": [], "ripple": None,
+                 "checked": [c["which"] for c in board_checks(n)]}
+        if stamp:
+            try:
+                data = saved_run(stamp)
+                entry["channels"] = sorted({r["ch"] for r in data["rows"]})
+                entry["ripple"] = bool((data.get("settings") or {}).get("ripple"))
+            except (OSError, ValueError):
+                pass
+        out.append(entry)
+    return out
+
+
+@app.get("/api/runs/{stamp}/pdf")
+def runs_pdf(stamp: str):
+    """The board's report in datasheet style (host/report.py), from this run with all merged channels."""
+    try:
+        import report
+    except ImportError as error:
+        fail(500, f"PDF export needs reportlab: pip install -r requirements.txt ({error})")
+    data = run_data(stamp)
+    board = (data.get("settings") or {}).get("board")
+    try:
+        pdf = report.build(data, runfile.folder(RUNS_DIR, stamp), BOARDS.get(board), board_checks(board))
+    except Exception as error:
+        logging.getLogger("rail-dut").exception("PDF export of %s failed", stamp)
+        fail(500, f"PDF export failed: {error}")
+    name = f"rail-dut_Board{board}_{stamp}.pdf" if board is not None else f"rail-dut_{stamp}.pdf"
+    # a copy next to the project, so the reports are not only in the browser's download folder;
+    # the same run gives the same name, a newer export replaces the older one
+    try:
+        REPORTS_DIR.mkdir(exist_ok=True)
+        (REPORTS_DIR / name).write_bytes(pdf)
+    except OSError as error:
+        logging.getLogger("rail-dut").warning("report copy to %s failed: %s", REPORTS_DIR, error)
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/api/runs/{stamp}/csv")
@@ -529,7 +649,8 @@ def runs_picture(stamp: str, name: str):
     bad = lambda x: not x or "/" in x or "\\" in x or ".." in x
     if bad(stamp) or bad(name) or not name.endswith(".png"):
         fail(404, "no such picture")
-    path = runfile.folder(RUNS_DIR, stamp) / name
+    live = seq.run is not None and seq.run.stamp == stamp
+    path = (seq.folder(seq.run) if live else runfile.folder(RUNS_DIR, stamp)) / name
     if not path.exists():
         fail(404, "no such picture")
     return FileResponse(path, media_type="image/png")
@@ -549,14 +670,61 @@ def run_start(req: RunRequest):
         out = [v for v in req.vin_points if not lo <= v <= hi]
         if out:
             fail(400, f"VIN {out} outside {lo}..{hi} V")
+    if (req.ripple or req.load_step) and not req.scope_capture:
+        fail(400, "output pad and load step need the scope snapshot option")
+    if req.load_step:
+        fail(400, "load steps are not measured (scope control rewritten 2026-11-29)")
     req.name = req.name.strip()
     if BOARDS and req.board not in BOARDS:
         fail(400, "choose the board")
+    settings = Settings(**req.model_dump())
+    # One recorded run per board: if the board has one, this run's channels go into it (they replace
+    # those channels there); the run itself is not kept. SIM runs are never recorded nor merged.
+    target = None if seq.uses_sim(settings) else board_record(req.board)
+    if target:
+        rec = saved_run(target)
+        why = incompatible(rec["settings"], settings)
+        if why:
+            fail(409, f"Board {req.board} is recorded in run {target} with {why}. Use the same, "
+                      f"or delete that run first.")
+        settings.name = rec["settings"].get("name") or settings.name
     try:
-        run = seq.start(Settings(**req.model_dump()), channels_for(req.board))
-        return {"stamp": run.stamp}
+        run = seq.start(settings, channels_for(req.board), merge_into=target)
+        return {"stamp": run.stamp, "merge_into": target}
     except RuntimeError as error:
         fail(409, error)
+
+
+def board_record(board: int | None) -> str | None:
+    """The recorded run of a board: the newest complete-run file with that board (repeat runs saved
+    before 2026-11-25 carry merge_into and do not count)."""
+    if board is None or not RUNS_DIR.exists():
+        return None
+    for d in sorted((p for p in RUNS_DIR.iterdir() if p.is_dir() and not p.name.startswith("_")), reverse=True):
+        try:
+            data = saved_run(d.name)
+        except (OSError, ValueError):
+            continue
+        # only runs of the current format: the campaign is measured again with L0, output pad and load steps
+        if (data["settings"].get("board") == board and not data.get("merge_into") and not runfile.is_sim(data)
+                and data.get("format") == runfile.FORMAT):
+            return d.name
+    return None
+
+
+def incompatible(rec: dict, s: Settings) -> str | None:
+    """Settings that must match to merge into a board's run; None when they do."""
+    if bool(rec["use_supply"]) != bool(s.use_supply) or (s.use_supply and list(rec["vin_points"]) != list(s.vin_points)):
+        return f"VIN {' '.join(f'{v:g}' for v in rec['vin_points']) if rec['use_supply'] else 'by hand'} V"
+    if list(rec["phases"]) != list(s.phases):
+        return f"phases {' '.join(PHASE_NAMES[p] for p in rec['phases'])}"
+    if bool(rec.get("scope_capture")) != bool(s.scope_capture):
+        return "scope snapshots " + ("on" if rec.get("scope_capture") else "off")
+    if bool(rec.get("ripple")) != bool(s.ripple):
+        return "output pad (ripple) " + ("on" if rec.get("ripple") else "off")
+    if bool(rec.get("load_step")) != bool(s.load_step):
+        return "load steps " + ("on" if rec.get("load_step") else "off")
+    return None
 
 
 @app.post("/api/run/continue")

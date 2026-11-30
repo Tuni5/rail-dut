@@ -7,6 +7,8 @@ Sequence: per channel (Load Select jumper moved by hand), per VIN point, per loa
 Phase mean = samples of that phase after SETTLE_S, so the label lag is gone.
 """
 
+import shutil
+import tempfile
 import threading
 import time
 from collections import deque
@@ -15,7 +17,7 @@ from pathlib import Path
 
 from pico import PicoError, PicoLink
 import runfile
-from scope import Scope, ScopeError, analyse
+from scope import Scope, ScopeError, analyse, analyse_output
 from supply import Supply
 from bench.psu import PsuError
 
@@ -35,11 +37,25 @@ DISCHARGE_TIMEOUT_S = 20.0
 ZERO_MAX_A = 0.010        # an offset larger than this is a fault, not an offset
 EN_SETTLE_S = 0.6         # after EN on, before the output check
 MIN_VLOAD_V = 3.0         # below this after EN: no output on the load (Load Select? regulator?)
+HOLD_TRIES = 3            # timed probe hold: a capture that went wrong (probe slipped) is taken again
+PAD_VS_VLOAD_MAX_V = 0.4  # pad voltage (scope CH2) this far from VLOAD (INA226): probe factor or offset wrong
+
+# Constant board overhead per channel, from the schematic (CH4: R4 15k, D8 green, Q4; the same on CH1..CH3):
+# with EN on, VIN -> 15 kOhm -> green LED -> 2N7002 -> GND. It flows through the input shunt, so it is in
+# Pin, but it is not the regulator's. eta subtracts it; eta_raw keeps Pout/Pin as measured.
+# vf_led_v: forward voltage of the green LED, measure it once (voltage across R4 with EN on gives the current).
+# The server sets both from board.toml [overhead].
+OVERHEAD = {"r_led_ohm": 15000.0, "vf_led_v": 2.0}
+
+# Runs that are not recorded in runs/: anything with a simulated instrument, and repeat runs (their
+# channel goes into the original run). Their scope pictures live here while the server runs.
+SCRATCH_DIR = Path(tempfile.gettempdir()) / "rail-dut-scratch"
 
 # what each phase switches and the LED color it shows
 # red is reserved for faults (watchdog, limit, run error), so no phase uses it
-PHASES = {"L1": ((1,), "magenta"), "L2": ((2,), "orange"), "L12": ((1, 2), "white")}
-PHASE_NAMES = {"L1": "LOAD1", "L2": "LOAD2", "L12": "LOAD1+2"}
+# L0: regulator on, no load: input power minus the LED overhead is the regulator's own consumption
+PHASES = {"L0": ((), "green"), "L1": ((1,), "magenta"), "L2": ((2,), "orange"), "L12": ((1, 2), "white")}
+PHASE_NAMES = runfile.PHASE_NAMES
 
 
 class Sampler(threading.Thread):
@@ -139,6 +155,9 @@ class Settings:
     scope_capture: bool = False   # one RTM2034 snapshot per load phase, probe on the channel's switch node
     name: str = ""                # free text, e.g. "Board_5-TI_LM2596_adj"; the folder stays the start time
     board: int | None = None      # board number of the campaign (board.toml [boards]); sets CH4's name
+    ripple: bool = False          # scope CH2 on the channel's output pad, same acquisition as the switch node
+    load_step: bool = False       # not measured (2026-11-29: scope control rewritten without it); kept for old runs
+    hold_s: int = 0               # timed probe hold: countdown before every capture (probes held by hand), 0 = off
 
 
 @dataclass
@@ -160,8 +179,11 @@ class Run:
     t_end: float | None = None        # sampler time when the run ended
     samples: list = field(default_factory=list)     # every INA226 sample of the run
     waves: dict = field(default_factory=dict)       # scope waveform per snapshot, key = picture name
+    transients: list = field(default_factory=list)  # load step results, one per channel, VIN point and edge
+    hold: dict = field(default_factory=dict)        # timed probe hold for the GUI: countdown, then release
     meta: dict = field(default_factory=dict)        # channel names, instruments, as at the start
     merge_into: str | None = None     # repeat run: stamp of the run whose channel it replaces when done
+    sim: bool = False                 # a simulated instrument took part: never recorded
 
 
 class Sequencer:
@@ -201,8 +223,14 @@ class Sequencer:
                     "supply": self.supply.identity if settings.use_supply else None,
                     "scope": self.scope.identity if settings.scope_capture else None,
                     # simulated scope: pictures are replayed or modelled, never measurements
-                    "scope_sim": bool(settings.scope_capture and self.scope.resource == "SIM")}
+                    "scope_sim": bool(settings.scope_capture and self.scope.resource == "SIM"),
+                    "setup": setup(settings)}
         run.merge_into = merge_into
+        run.sim = self.uses_sim(settings)
+        if run.sim and merge_into:
+            raise RuntimeError("a repeat needs the real Pico, supply and scope: SIM data never goes into a recorded run")
+        if not self.recorded(run):
+            shutil.rmtree(SCRATCH_DIR, ignore_errors=True)   # pictures of earlier unrecorded runs
         run.t0 = self.sampler.now()
         run.plan_s = plan_seconds(settings)
         self.run = run
@@ -231,6 +259,15 @@ class Sequencer:
             run.iload_offset = self.sampler.zero()
             self.sampler.on_sample = run.samples.append
             self._save()
+            if s.scope_capture:
+                # every scope setting once, fixed for the whole run (scope.py)
+                try:
+                    self.scope.configure(ripple=s.ripple)
+                    run.meta["scope_ref_middle_pct"] = self.scope.ref_middle_pct
+                    run.meta["scope_ref_levels"] = {str(k): v for k, v in self.scope.ref_levels.items()}
+                    run.meta["scope_quick_meas"] = self.scope.quick
+                except ScopeError as error:
+                    raise Abort(str(error))
             if s.use_supply:
                 self.supply.prepare()
             for ch in s.channels:
@@ -259,15 +296,17 @@ class Sequencer:
             self.sampler.on_sample = None
             run.current = {}
             run.t_end = self.sampler.now()
-            run.state, run.message = final
+            run.message = final[1]
+            self._merge()                 # before the final state: the GUI sees "done" with the merge finished
+            run.state = final[0]
             self._save()
-            self._merge()
 
     def _channel(self, ch: int):
         run, s = self.run, self.run.settings
         run.channel_state[ch] = "running"
         if s.jumper_prompt:
-            probe = f" and the scope probe on the CH{ch} switch node" if s.scope_capture else ""
+            probe = ((f" and the scope probes on the CH{ch} switch node and output pad" if s.ripple
+                      else f" and the scope probe on the CH{ch} switch node") if s.scope_capture else "")
             answer = self._ask(ch, "jumper", f"Set the Load Select jumper to CH{ch}{probe}, then continue")
             if answer == "stop":
                 return
@@ -277,6 +316,28 @@ class Sequencer:
                 return
         points = s.vin_points if s.use_supply else [None]
         later = s.channels[s.channels.index(ch) + 1:]
+        if s.scope_capture:
+            import scope as sc
+            entry = (run.meta.get("channels") or {}).get(ch) or (run.meta.get("channels") or {}).get(str(ch)) or {}
+            tdiv = sc.timebase_for(entry.get("name", "") if isinstance(entry, dict) else str(entry))
+            try:
+                self.scope.set_timebase(tdiv)
+            except ScopeError as error:
+                raise Abort(str(error))
+            run.meta.setdefault("timebase_us_div", {})[str(ch)] = tdiv * 1e6
+        held = bool(s.scope_capture and s.hold_s)
+        if held and not self._stop.is_set():
+            # probes held by hand: they only move with the Load Select jumper, so one countdown per
+            # channel, then held through all VIN points, loads and load steps of the channel
+            self._hold(f"CH1 on SW{ch}" + (f" · CH2 on VOUT{ch}" if s.ripple else ""))
+        try:
+            self._channel_points(ch, points, later)
+        finally:
+            if held:
+                self._release(True)
+
+    def _channel_points(self, ch: int, points: list, later: list):
+        run, s = self.run, self.run.settings
         for k, vin_set in enumerate(points):
             if self._stop.is_set():
                 return
@@ -367,20 +428,20 @@ class Sequencer:
             t0 = self.sampler.now()
             self._sleep(s.phase_s)
             t1 = self.sampler.now()
-            row = {**label, "phase": phase, **mean(self.sampler.window(t0 + SETTLE_S, t1))}
+            row = overhead({**label, "phase": phase, **mean(self.sampler.window(t0 + SETTLE_S, t1))})
             if s.scope_capture:
                 tc = time.time()
-                row["scope"] = self._snapshot(ch, vin_set, phase, row.get("vin"))   # load still on: same operating point
+                self._snapshot(row, ch, vin_set, phase)   # load still on: same operating point
                 # the time axis follows the real capture time instead of the 2 s guess
                 run.capture_s.append(time.time() - tc)
                 run.plan_s = plan_seconds(s, sum(run.capture_s) / len(run.capture_s))
             run.rows.append(row)
             run.step += 1
             self._save()
-            if phase == s.phases[-1] and next_vin is not None and vin_set is not None and next_vin < vin_set:
-                self._step_down_under_load(ch, vin_set, next_vin)
-            self.pico.load(1, False)
-            self.pico.load(2, False)
+        if next_vin is not None and vin_set is not None and next_vin < vin_set and not self._stop.is_set():
+            self._step_down_under_load(ch, vin_set, next_vin)
+        self.pico.load(1, False)
+        self.pico.load(2, False)
         self.pico.en(ch, False)
         self.pico.led("blue")
         self.sampler.label = {**label, "phase": "gap"}
@@ -388,24 +449,95 @@ class Sequencer:
         self._sleep(s.gap_s)
         return True
 
-    def _snapshot(self, ch: int, vin_set, phase: str, vin) -> dict:
-        """Screenshot and waveform of the switch node for this phase. A failed capture is
-        recorded with the phase and does not stop the run."""
+    def _hold(self, what: str) -> None:
+        """Timed probe hold: the GUI counts down hold_s seconds (sound and big digits), then the capture runs.
+        The DC values do not need the probes; only the scope acquisition does, so the probes are held for
+        the countdown plus the capture, a few seconds."""
+        s = self.run.settings
+        seq = self.run.hold.get("seq", 0) + 1
+        self.run.hold = {"seq": seq, "what": what, "s": s.hold_s, "state": "hold", "retry": 0}
+        self._sleep(s.hold_s)
+        self.run.hold = {**self.run.hold, "state": "capture"}
+
+    def _retry(self, note: str) -> None:
+        """A capture went wrong while the probes are held: tell the GUI (low beep, note), keep holding."""
+        if self.run.hold:
+            self.run.hold = {**self.run.hold, "state": "capture", "retry": self.run.hold.get("retry", 0) + 1,
+                             "note": note}
+
+    def _release(self, ok: bool, note: str = "") -> None:
+        if self.run.hold:
+            self.run.hold = {**self.run.hold, "state": "release", "ok": ok, "note": note}
+
+    def _snapshot(self, row: dict, ch: int, vin_set, phase: str) -> None:
+        """With the probes held by hand (one countdown per channel, see _channel): a capture that went wrong
+        (no switching on CH1 under load, CH2 off the pad) is taken again right away, up to HOLD_TRIES times."""
+        s = self.run.settings
+        if not s.hold_s:
+            return self._snapshot_once(row, ch, vin_set, phase)
+        for attempt in range(HOLD_TRIES):
+            if self._stop.is_set():
+                return
+            self._snapshot_once(row, ch, vin_set, phase)
+            # retaken: only what a slipped probe does (CH1 flat, CH2 away from the output). A failed capture is
+            # the scope, not the probe: kept with its error, no retry. Too few pulses (no load, pulse
+            # skipping) is the signal itself.
+            err = row["scope"].get("error") or ""
+            # without load a regulator may not switch at all (counterfeit at 8 V, bench 2026-11-29): the
+            # signal, not a slipped probe, so no-load captures are never retaken
+            bad = ((err if err == "no switching on screen" and phase != "L0" else "")
+                   or (s.ripple and not err and (row.get("out") or {}).get("error")))
+            if not bad:
+                return
+            if attempt < HOLD_TRIES - 1:
+                self._retry(f"{PHASE_NAMES[phase]}: {bad} · put the probe back, keep holding")
+                self._sleep(1.5)
+                row.pop("out", None)
+
+    def _snapshot_once(self, row: dict, ch: int, vin_set, phase: str) -> None:
+        """Screenshot and waveforms for this phase: switch node (CH1) into row["scope"], with ripple on also
+        the output pad (CH2, same acquisition) into row["out"]. A failed capture is recorded with the phase
+        and does not stop the run."""
         name = f"CH{ch}_{'manual' if vin_set is None else f'{vin_set:g}V'}_{PHASE_NAMES[phase]}"
-        folder = runfile.folder(self.runs_dir, self.run.stamp)
+        folder = self.folder(self.run)
         folder.mkdir(parents=True, exist_ok=True)
+        ripple = self.run.settings.ripple
         try:
-            path, t, v = self.scope.capture(folder / f"{name}.png", vin)
-            self.run.waves[path.name] = runfile.wave_entry(t, v)
-            return {"png": path.name, **analyse(t, v, vin)}
+            path, t, v, out = self.scope.capture(folder / f"{name}.png", row.get("vin"), output=ripple)
         except (ScopeError, OSError) as error:
-            return {"error": f"capture failed: {error}"}
+            row["scope"] = {"error": f"capture failed: {error}"}
+            return
+        extra = {}
+        row["scope"] = {"png": path.name, **analyse(t, v, row.get("vin"))}
+        if self.scope.last_meas:
+            row["scope"]["scope_meas"] = dict(self.scope.last_meas)     # the scope's own values, for comparison
+        if out is not None:
+            v2, offset, vdiv = out
+            o = analyse_output(v2, offset, vdiv)
+            if row.get("vload") and abs(o["vpad"] - row["vload"]) > PAD_VS_VLOAD_MAX_V:
+                o["error"] = (f"pad {o['vpad']:.3f} V against VLOAD {row['vload']:.3f} V: probe factor on CH2 "
+                              f"(10:1 set on the scope?) or probe not on the output pad")
+            row["out"] = o
+            extra["v2"] = v2
+        self.run.waves[path.name] = runfile.wave_entry(t, v, **extra)
+        try:
+            import label
+            names = self.run.meta.get("channels") or {}
+            entry = names.get(ch) or names.get(str(ch)) or {}
+            ch_name = entry.get("name", "") if isinstance(entry, dict) else str(entry)
+            where, numbers, bad = label.caption(row, self.run.settings.board, ch_name,
+                                                PHASE_NAMES.get(phase, phase))
+            label.stamp(path, where, numbers, bad, scope_wrong=label.scope_off(row), quick=self.scope.quick)
+        except Exception as error:             # a caption must never cost the measurement
+            LOG.warning("caption on %s failed: %s", path.name, error)
 
     def _step_down_under_load(self, ch: int, vin_set: float, target: float):
         """Send the lower setpoint while the load is still on and keep it on until VIN follows.
         Not reaching it in time is no error here: _set_vin finishes the job at the next point."""
         self.sampler.label = {"ch": ch, "vin_set": vin_set, "phase": "discharge"}
         self.run.current = {"ch": ch, "vin_set": vin_set, "phase": "discharge"}
+        self.pico.load(1, True)               # LOAD1+2: the fastest discharge (a load step block ends on LOAD1)
+        self.pico.load(2, True)
         self.supply.set_voltage(target)
         t0 = time.time()
         while time.time() - t0 < DISCHARGE_TIMEOUT_S and not self._stop.is_set():
@@ -451,26 +583,47 @@ class Sequencer:
         self.run.settings.name = name
         self._save()
 
+    def uses_sim(self, settings: Settings) -> bool:
+        return (self.pico.port_name == "SIM" or (settings.use_supply and self.supply.port_name == "SIM")
+                or (settings.scope_capture and self.scope.resource == "SIM"))
+
+    @staticmethod
+    def recorded(run: Run) -> bool:
+        """Only real, complete runs go to runs/: not SIM runs, not repeat runs (merged instead)."""
+        return not (run.sim or run.merge_into)
+
+    def folder(self, run: Run) -> Path:
+        return runfile.folder(self.runs_dir if self.recorded(run) else SCRATCH_DIR, run.stamp)
+
     def _merge(self):
-        """Repeat run: when its channel was measured completely, it replaces that channel in the
-        original run. Otherwise the original stays untouched (the repeat is still saved on its own)."""
+        """Run for a board that already has its recorded run: every channel measured completely here
+        replaces (or adds) that channel there. Channels not completed leave the recorded run as it was.
+        The run itself is not kept."""
         run = self.run
         if not run.merge_into:
             return
-        ch = run.settings.channels[0]
-        if run.state != "done" or run.channel_state.get(ch) != "done":
-            why = f" ({run.message})" if run.message else ""
-            run.message = f"CH{ch} not complete{why}: run {run.merge_into} left as it was"
-        else:
+        why = f" ({run.message})" if run.message else ""
+        done = [ch for ch in run.settings.channels if run.channel_state.get(ch) == "done"]
+        missed = [ch for ch in run.settings.channels if ch not in done]
+        notes = []
+        data = to_file(run)
+        for ch in done:
             try:
-                note = runfile.merge_channel(self.runs_dir, run.merge_into, to_file(run), ch, table, line_regulation)
-                run.message = f"{note}: replaces CH{ch} in {run.merge_into}"
+                runfile.merge_channel(self.runs_dir, run.merge_into, data, ch, table, line_regulation, self.folder(run))
+                notes.append(f"CH{ch}")
             except (OSError, ValueError, KeyError) as error:
-                run.message = f"merge into {run.merge_into} failed: {error}"
-        self._save()
+                missed.append(ch)
+                notes.append(f"CH{ch} failed: {error}")
+        msg = f"{', '.join(notes)} into run {run.merge_into}" if notes else f"nothing merged into run {run.merge_into}"
+        if missed:
+            msg += f"; not complete, left as they were there: {', '.join(f'CH{c}' for c in missed)}{why}"
+        run.message = msg
 
     def _save(self):
-        """Write the run file. A failed write is reported in the run message, the run goes on."""
+        """Write the run file. A failed write is reported in the run message, the run goes on.
+        SIM and repeat runs are not written (see recorded())."""
+        if not self.recorded(self.run):
+            return
         try:
             runfile.save(runfile.file(self.runs_dir, self.run.stamp), to_file(self.run))
         except OSError as error:
@@ -486,7 +639,7 @@ def to_file(run: Run) -> dict:
             "waited_s": round(run.waited_s, 1), "capture_s": [round(x, 2) for x in run.capture_s],
             "rows": run.rows, "table": table(run.rows, run.settings.phases),
             "line_reg": line_regulation(run.rows),
-            "samples": list(run.samples), "waves": dict(run.waves)}
+            "transients": list(run.transients), "samples": list(run.samples), "waves": dict(run.waves)}
 
 
 class Abort(Exception):
@@ -499,7 +652,8 @@ def plan_seconds(s: Settings, capture_s: float = SCOPE_CAPTURE_S) -> float:
     points = len(s.vin_points) if s.use_supply else 1
     per_phase = s.phase_s + (capture_s if s.scope_capture else 0)
     per_point = EN_SETTLE_S + len(s.phases) * per_phase + s.gap_s + (SUPPLY_STEP_S if s.use_supply else 0)
-    return round(0.3 + ZERO_S + len(s.channels) * points * per_point, 1)
+    per_channel_hold = s.hold_s if s.scope_capture else 0
+    return round(0.3 + ZERO_S + len(s.channels) * (points * per_point + per_channel_hold), 1)
 
 
 def mean(samples: list[dict]) -> dict:
@@ -512,8 +666,59 @@ def mean(samples: list[dict]) -> dict:
             "eta": round(pout / pin, 4) if pin > 0.01 else None}
 
 
+LOADS_OHM: dict = {}      # LOAD1/LOAD2 resistors, from board.toml [loads] (the server sets them)
+
+
+def setup(s: Settings) -> dict:
+    """What was measured where and how, for the run record: measuring points, scope settings, loads."""
+    import scope as sc
+    out = {"loads_ohm": dict(LOADS_OHM), "overhead": dict(OVERHEAD), "probe_hold_s": s.hold_s,
+           "dc": "INA226 x2 (VIN/Iin at the input shunt, VLOAD/Iload at the load shunt, 50 mOhm each)"}
+    if s.scope_capture:
+        out["scope"] = {
+            "probes": "10:1, factor set on the scope",
+            "timebase_us_div": {"genuine": sc.TDIV_GENUINE_S * 1e6, "counterfeit": sc.TDIV_COUNTERFEIT_S * 1e6,
+                                "rule": "by channel name, set when the channel starts; per channel in timebase_us_div"},
+            "trigger": f"CH1 rising {sc.TRIG_LEVEL_V} V, Auto, noise reject", "acquisition": "single",
+            "CH1": {"point": "switch node SWn (moves with Load Select)", "v_div": sc.SW_VDIV,
+                    "position_div": sc.SW_POS_DIV, "coupling": "DC", "bandwidth": "full"},
+            "CH3": "off", "CH4": "off"}
+        out["scope"]["CH2"] = ({"point": "output pad VOUTn, ground spring at GNDn",
+                                "v_div": f"fitted per point: {'/'.join(f'{x * 1e3:g}' for x in sc.OUT_VDIV_STEPS)} mV/div, "
+                                         f"ripple at most {sc.OUT_TARGET_DIV:g} div high (per row in out.vdiv_mv)",
+                                "offset_v": "the pad's mean of the previous capture (start 5.000 V)",
+                                "position_div": sc.OUT_POS_DIV, "coupling": "DC", "bandwidth": "20 MHz",
+                                "same_acquisition_as": "CH1"} if s.ripple else "off")
+    return out
+
+
+def p_led(vin: float | None) -> float:
+    """Power of the channel's enable LED path (see OVERHEAD), W."""
+    r, vf = OVERHEAD["r_led_ohm"], OVERHEAD["vf_led_v"]
+    return max(0.0, vin * (vin - vf) / r) if vin else 0.0
+
+
+def overhead(row: dict) -> dict:
+    """eta without the LED overhead; eta_raw = Pout/Pin as measured. At L0 (no load) instead p_reg: the
+    regulator's own input power (Pin minus the LED path minus the little Pout there is). In place;
+    rows that have it already (eta_raw present) stay as they are, so old runs can be passed through."""
+    if row.get("error") or row.get("pin") is None or "eta_raw" in row:
+        return row
+    pl = p_led(row.get("vin"))
+    pin_net = row["pin"] - pl
+    row["p_led"] = round(pl, 5)
+    row["eta_raw"] = row.get("eta")
+    if row.get("phase") == "L0":
+        row["eta"] = None
+        row["p_reg"] = round(pin_net - (row.get("pout") or 0.0), 5)
+    else:
+        row["eta"] = round(row["pout"] / pin_net, 4) if pin_net > 0.01 else None
+    return row
+
+
 def table(rows: list[dict], phases: list[str]) -> list[dict]:
-    """One line per channel and VIN point: VLOAD and eta per phase, load regulation."""
+    """One line per channel and VIN point: VLOAD and eta per phase, load regulation (at the load from the
+    INA226; at the output pad from scope CH2 when recorded), the regulator's no-load power (L0)."""
     out, index = [], {}
     for r in rows:
         key = (r["ch"], r["vin_set"])
@@ -525,16 +730,29 @@ def table(rows: list[dict], phases: list[str]) -> list[dict]:
             line["error"] = r["error"]
             continue
         line["vin"] = r["vin"]
+        out_ = r.get("out") or {}
         line["phases"][r["phase"]] = {"vload": r["vload"], "iload": r["iload"], "eta": r["eta"],
-                                      "scope": r.get("scope")}
+                                      "eta_raw": r.get("eta_raw"), "scope": r.get("scope"),
+                                      "out": out_ or None, "vpad": None if out_.get("error") else out_.get("vpad")}
+        if r["phase"] == "L0" and r.get("p_reg") is not None:
+            line["p_reg_mw"] = round(r["p_reg"] * 1000, 1)
     for line in out:
-        # load regulation: VLOAD from the lightest to the heaviest measured load, whichever phases those are
-        p = list(line["phases"].values())
+        # load regulation: VLOAD from the lightest to the heaviest loaded phase, whichever phases those are
+        # (L0 is left out: the figure stays comparable with runs without it)
+        p = [x for k, x in line["phases"].items() if k != "L0"]
         light = min(p, key=lambda x: x["iload"]) if p else None
         heavy = max(p, key=lambda x: x["iload"]) if p else None
         if light and heavy and light is not heavy:
             line["load_reg_mv"] = round((heavy["vload"] - light["vload"]) * 1000, 1)
             line["load_reg_di"] = round(heavy["iload"] - light["iload"], 3)
+            if light["vpad"] is not None and heavy["vpad"] is not None:
+                # at the pad: no path resistance in it. The path between pad and INA226 sense point follows
+                # from the two differences; the scope's offset error cancels in both.
+                line["load_reg_pad_mv"] = round((heavy["vpad"] - light["vpad"]) * 1000, 1)
+                di = heavy["iload"] - light["iload"]
+                if di > 0.05:
+                    drop = (heavy["vpad"] - heavy["vload"]) - (light["vpad"] - light["vload"])
+                    line["r_path_mohm"] = round(drop / di * 1000, 1)
     return out
 
 

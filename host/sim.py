@@ -320,6 +320,50 @@ def _stamp(png: bytes, source: str | None = None) -> bytes:
         return png
 
 
+# Output pad (scope CH2): VOUT plus a triangle ripple at the switching frequency. Ripple amplitudes made up:
+# genuine ~12 mVpp, the fake (slower, discontinuous) ~35 mVpp. Load step: first-order recovery with a dip
+# proportional to the current step, slower on the fake.
+RIPPLE_MVPP = {1: 12.0, 2: 14.0, 3: 13.0, 4: 35.0}
+STEP_TAU_S = {1: 120e-6, 2: 110e-6, 3: 130e-6, 4: 450e-6}
+STEP_DIP_V_PER_A = {1: 0.09, 2: 0.08, 3: 0.10, 4: 0.18}
+
+
+def _state():
+    if scope_state is not None:
+        return scope_state()
+    ch, vin = board.jumper, board.vin()
+    _, _, vout, iload = board.read()
+    return ch, vin, bool(board.en[ch - 1]), iload, vout
+
+
+def _out_wave(t, ch, vout):
+    """Output pad on the time axis t (absolute volts, as the RTM returns them with an offset)."""
+    m = FAKE_2 if (ch == 4 and SIM_FAKE == 2) else SW_MODEL.get(ch, SW_MODEL[1])
+    f, a = m["f"], RIPPLE_MVPP.get(ch, 12.0) / 1000
+    return [vout + a * (abs(2 * ((x * f) % 1.0) - 1) - 0.5) + random.gauss(0, 0.0015) for x in t]
+
+
+def _step_waves(span, ch, i0, i1, v0, v1, n=5000, ref=0.2):
+    """Load step records (CH2 output, CH3 shunt voltage, CH4 TRIG) on a span with the trigger at ref."""
+    t = [-ref * span + k * span / (n - 1) for k in range(n)]
+    tau, dip = STEP_TAU_S.get(ch, 150e-6), STEP_DIP_V_PER_A.get(ch, 0.1) * (i1 - i0)
+    t_sw = 3e-6
+    m = FAKE_2 if (ch == 4 and SIM_FAKE == 2) else SW_MODEL.get(ch, SW_MODEL[1])
+    f, a = m["f"], RIPPLE_MVPP.get(ch, 12.0) / 1000
+    vo, vs, vt = [], [], []
+    for x in t:
+        r = a * (abs(2 * ((x * f) % 1.0) - 1) - 0.5) + random.gauss(0, 0.0015)
+        if x < t_sw:
+            vo.append(v0 + r)
+            vs.append(i0 * 0.05 + random.gauss(0, 0.0008))
+        else:
+            d = x - t_sw
+            vo.append(v1 + (v0 - v1) * math.exp(-d / tau) - dip * (d / tau) * math.exp(1 - d / tau) + r)
+            vs.append(i1 * 0.05 + random.gauss(0, 0.0008))
+        vt.append(3.3 if 0 <= x < 20e-6 else 0.0)
+    return t, {2: vo, 3: vs, 4: vt}
+
+
 class SimScope:
     """Stands in for the pyvisa instrument bench/scope.py talks to."""
 
@@ -330,6 +374,12 @@ class SimScope:
         self._frozen = None          # (t, v) while STOPped
         self._frozen_png = None
         self._tdiv = 10e-6           # TIMebase:SCALe, the record spans 10 divisions
+        self._offset = {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0}
+        self._trig_src, self._trig_mode = "CH1", "AUTO"
+        self._step = None            # armed load step: (ch, i_before, v_before)
+        self._chans = {}             # records of CH2..CH4 of the frozen acquisition
+        self._meas = {}              # MEASUREMENT<m> -> kind
+        self._ref_mid = 50.0         # REFLevel middle, the counter counts the ringing below 70 %
 
     def _freeze(self):
         rec = scope_recording() if scope_recording is not None else None
@@ -339,6 +389,28 @@ class SimScope:
         else:
             self._frozen = _sw_wave(span=10 * self._tdiv)
             self._frozen_png = None
+        ch, _, on, _, vout = _state()
+        vout = vout if vout and vout > 1.0 else (VOUT if on else 0.0)
+        self._chans = {2: _out_wave(self._frozen[0], ch, vout), 3: [0.0] * len(self._frozen[0]),
+                       4: [0.0] * len(self._frozen[0])}
+
+    def _step_mode(self):
+        return self._trig_src == "CH4" and self._trig_mode.startswith("NORM")
+
+    def _step_done(self):
+        """The armed acquisition completes on the TRIG edge: the load has changed by now."""
+        ch, i0, v0 = self._step
+        # the server's state comes from the sampler (every 0.25 s): wait until it shows the new load
+        t_end = time.time() + 0.8
+        ch_now, _, _, i1, v1 = _state()
+        while abs((i1 or 0.0) - i0) < 0.1 and time.time() < t_end:
+            time.sleep(0.05)
+            ch_now, _, _, i1, v1 = _state()
+        t, chans = _step_waves(10 * self._tdiv, ch, i0, i1 or 0.0, v0, v1 or v0)
+        self._frozen = (t, chans[2])
+        self._chans = chans
+        self._frozen_png = None
+        self._step = None
 
     def _wave(self):
         return self._frozen or _sw_wave(span=10 * self._tdiv)
@@ -350,10 +422,46 @@ class SimScope:
         elif c.startswith("SYST") and c.endswith("ERR?") or c == "SYSTEM:ERROR?":
             self._pending.append('0,"No error"')
         elif c == "*OPC?":
+            if self._step is not None:
+                self._step_done()
             self._pending.append("1")
         elif c.startswith("TIM") and "SCAL" in c and not c.endswith("?"):
             self._tdiv = float(c.split()[-1])
-        elif c == "STOP":
+        elif c.startswith("MEAS") and ":MAIN" in c and not c.endswith("?"):
+            self._meas[c.split(":")[0]] = c.split()[-1]
+        elif c.startswith("REFL") and ":MIDD" in c:
+            if c.endswith("?"):
+                self._pending.append(f"{self._ref_mid:.1f}")
+            else:
+                self._ref_mid = float(c.split()[-1])
+        elif c.startswith("MEAS") and ":ARES" in c and c.endswith("?"):
+            ch, _, _, _, vout = _state()
+            m = FAKE_2 if (ch == 4 and SIM_FAKE == 2) else SW_MODEL.get(ch, SW_MODEL[1])
+            f = m["f"] * (3.1 if ch == 4 and self._ref_mid < 70 else 1.0)
+            self._pending.append(",".join(f"{x:.6e}" for x in (9.6, 8.4, -1.2, 5.1, 5.0, 1 / f, f, 2e-8, 3e-8)))
+        elif c.startswith("MEAS") and ":RES" in c and c.endswith("?"):
+            kind = self._meas.get(c.split(":")[0], "")
+            ch, _, _, _, vout = _state()
+            m = FAKE_2 if (ch == 4 and SIM_FAKE == 2) else SW_MODEL.get(ch, SW_MODEL[1])
+            fake = ch == 4
+            val = {"FREQUENCY": m["f"] * (3.1 if fake and self._ref_mid < 70 else 1.0), "PDCYCLE": 31.0, "PEAK": 0.045,
+                   "MEAN": vout or VOUT}.get(kind, 9.91e37)
+            self._pending.append(f"{val:.6e}")
+        elif c.startswith("CHAN") and ":OFFS" in c:
+            k = int(c[len("CHANNEL") if c.startswith("CHANNEL") else 4])
+            if c.endswith("?"):
+                self._pending.append(f"{self._offset[k]:.4f}")
+            else:
+                self._offset[k] = float(c.split()[-1])
+        elif c.startswith("TRIG") and ":SOUR" in c and not c.endswith("?"):
+            self._trig_src = c.split()[-1]
+        elif c.startswith("TRIG") and ":MODE" in c and not c.endswith("?"):
+            self._trig_mode = c.split()[-1]
+        elif c in ("SINGLE", "SING") and self._step_mode():
+            ch, _, _, i0, v0 = _state()
+            self._step = (ch, i0 or 0.0, v0 or VOUT)
+        elif c in ("STOP", "SINGLE", "SING"):
+            self._step = None
             self._freeze()
         elif c == "RUN":
             self._frozen = self._frozen_png = None
@@ -361,8 +469,15 @@ class SimScope:
             t, _ = self._wave()
             self._pending.append(f"{t[0]:.6e},{t[-1]:.6e},{len(t)},1")
         elif c.endswith(":DATA?") and c.startswith("CHAN"):
-            _, v = self._wave()
-            self._pending.append(",".join(f"{x:.3f}" for x in v))
+            k = int(c[len("CHANNEL") if c.startswith("CHANNEL") else 4])
+            t, v = self._wave()
+            if k == 1:
+                if self._frozen is not None and self._chans.get(2) is not None and self._frozen[1] is self._chans[2]:
+                    v = _sw_wave(n=len(t), span=t[-1] - t[0])[1]      # step record: switch node not looked at
+                self._pending.append(",".join(f"{x:.3f}" for x in v))
+            else:
+                w = self._chans.get(k) or [0.0] * len(t)
+                self._pending.append(",".join(f"{x:.5f}" for x in w))
 
     def read(self) -> str:
         if not self._pending:

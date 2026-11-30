@@ -27,7 +27,7 @@
     --accent: #0b63ce; --accent-bg: #e3eefb; --ok: #2f9e44; --bad: #d9363e; --warn: #c98a00;
     --on-accent: #ffffff; --ok-bg: #dff3e4; --bad-bg: #fbe1e2; --warn-bg: #f8edd0;
     --s-vload: #0b63ce; --s-iload: #c26a00; --s-vin: #6b4fbb; --s-iin: #2f9e44;
-    --ph-L1: rgba(176, 64, 200, .10); --ph-L2: rgba(230, 140, 0, .12); --ph-L12: rgba(217, 54, 62, .10);
+    --ph-L0: rgba(47, 158, 68, .08); --ph-L1: rgba(176, 64, 200, .10); --ph-L2: rgba(230, 140, 0, .12); --ph-L12: rgba(217, 54, 62, .10);
     color-scheme: light;
   }
   :root[data-theme="dark"] {
@@ -36,7 +36,7 @@
     --accent: #5aa2ff; --accent-bg: #16304f; --ok: #4cc26a; --bad: #ff6a70; --warn: #e0a72a;
     --on-accent: #0b1420; --ok-bg: #1d4a2a; --bad-bg: #5a2327; --warn-bg: #5a4716;
     --s-vload: #5aa2ff; --s-iload: #f0a040; --s-vin: #b39cff; --s-iin: #4cc26a;
-    --ph-L1: rgba(200, 110, 230, .14); --ph-L2: rgba(240, 160, 40, .14); --ph-L12: rgba(255, 106, 112, .14);
+    --ph-L0: rgba(76, 194, 106, .10); --ph-L1: rgba(200, 110, 230, .14); --ph-L2: rgba(240, 160, 40, .14); --ph-L12: rgba(255, 106, 112, .14);
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
@@ -69,12 +69,22 @@
   #stop { margin-left: 10px; }
   .inl .btn.primary { background: var(--warn); border-color: var(--warn); color: #1a1200; }
   .run-name { font-weight: 600; font-size: 13px; }
+  #hold { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 50; min-width: 520px;
+    padding: 22px 34px 26px; border-radius: 14px; text-align: center; color: #fff; background: #1c3f8f;
+    box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+  #hold-stop { margin-top: 16px; font-size: 20px; font-weight: 700; padding: 10px 36px; border-radius: 10px;
+    border: 2px solid #fff; background: transparent; color: #fff; cursor: pointer; }
+  #hold-stop:hover { background: rgba(255,255,255,.15); }
+  #hold.go { background: #b5482b; } #hold.ok { background: #2f7d3a; } #hold.bad { background: #a1262a; }
+  #hold .n { font-size: 120px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  #hold .w { font-size: 26px; font-weight: 700; margin-top: 8px; } #hold .s { font-size: 15px; opacity: .85; margin-top: 6px; }
   .simtag { color: #fff; background: var(--bad); font-weight: 700; font-size: 12px; letter-spacing: .04em;
             padding: 1px 8px; border-radius: 4px; }
   .simtag[hidden] { display: none; }
   mark.flag { background: none; color: var(--bad); }
   .run-name:empty { display: none; }
-  #rename-box, #repeat-box { display: inline-flex; gap: 6px; align-items: center; }
+  #rename-box, #repeat-box, #delete-box, #del-confirm { display: inline-flex; gap: 6px; align-items: center; }
+  #del-confirm[hidden], #del[hidden] { display: none; }
   /* scope strip: one thumbnail per load phase, at the same x as that phase in the graphs */
   .strip { position: relative; }
   .strip .unit { position: absolute; font-size: 11px; color: var(--muted); font-weight: 600; text-align: right; }
@@ -197,6 +207,10 @@
   /* tables */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { padding: 6px 10px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; }
+  table.compact { font-size: 12px; }
+  .chk-missing { margin-top: 8px; padding: 6px 10px; border-radius: 6px; font-size: 12.5px;
+                 background: var(--warn-bg); color: var(--warn); border-left: 3px solid var(--warn); }
+  table.compact th, table.compact td { padding: 5px 4px; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   th:first-child, td:first-child { text-align: left; }
   td.err { color: var(--bad); text-align: left; white-space: normal; }
@@ -227,7 +241,8 @@
     <div class="connection"><i class="dot" id="scope-dot"></i><b id="scope-name">Scope</b>
       <input type="text" id="scope-addr" class="mono" style="width:250px" spellcheck="false" list="scope-list"
              title="pick from the list or type a VISA address"><datalist id="scope-list"></datalist>
-      <button class="btn small" id="scope-conn">Connect</button></div>
+      <button class="btn small" id="scope-conn">Connect</button>
+      <button class="btn small" id="scope-scan" style="margin-left:14px" title="find the scope on the LAN by its IP (port 5025, *IDN?)">Scan</button></div>
     <button class="btn small" id="theme">Theme</button>
     <button class="btn danger" id="all-off">All off</button>
   </div>
@@ -246,6 +261,7 @@
           <input type="text" id="new-ch4" maxlength="60" placeholder="CH4 DUT, e.g. M1 counterfeit JM64RJ" spellcheck="false" style="flex:1;min-width:0">
           <button class="btn small primary" id="board-save">Save</button><button class="btn small" id="board-cancel">Cancel</button></div>
         <input type="text" id="set-name" maxlength="80" placeholder="run name" spellcheck="false">
+        <span class="hint" id="board-note"></span>
         <span class="error" id="board-err"></span></div>
       <div class="field"><span class="label">Channels</span><div class="row" id="set-ch"></div></div>
       <div class="field"><span class="label">VIN points (V, from the supply)</span>
@@ -259,7 +275,9 @@
       <div class="field"><span class="label">Options</span>
         <label class="check"><input type="checkbox" id="set-jumper" checked>ask before each channel (Load Select jumper)</label>
         <label class="check"><input type="checkbox" id="set-psuoff" checked>supply off at the end</label>
-        <label class="check"><input type="checkbox" id="set-scope">scope snapshot per load phase (probe moves with Load Select)</label></div>
+        <label class="check"><input type="checkbox" id="set-scope">scope snapshot per load phase (probe moves with Load Select)</label>
+        <label class="check"><input type="checkbox" id="set-ripple">output pad on scope CH2: ripple and pad voltage (second probe, moves along)</label>
+        <label class="check"><input type="checkbox" id="set-hold">probes held by hand: countdown 10 s per channel, then hold</label></div>
     </div>
     <div class="actions">
       <button class="btn primary" id="start">Start</button>
@@ -278,6 +296,9 @@
       <button class="btn small" id="rename" hidden>Rename</button>
       <span id="rename-box" hidden><input type="text" id="rename-input" maxlength="80" spellcheck="false" style="width:280px;height:26px">
         <button class="btn small primary" id="rename-save">Save</button><button class="btn small" id="rename-cancel">Cancel</button></span>
+      <span id="delete-box" hidden><button class="btn small danger" id="del">Delete run</button>
+        <span id="del-confirm" hidden><b style="color:var(--bad);font-size:12.5px">Move this run to runs\_deleted?</b>
+          <button class="btn small danger" id="del-yes">Yes, delete</button><button class="btn small" id="del-no">No</button></span></span>
       <span id="repeat-box" hidden><select id="repeat-ch" style="height:26px;padding:0 6px"></select>
         <button class="btn small" id="repeat" title="measure this channel again with the run's settings; it replaces the old one in this run">Repeat channel</button></span>
       <span class="hint" id="live-hint">click a legend entry to hide it; the axis rescales</span>
@@ -292,9 +313,11 @@
   </section>
 
   <section class="card">
-    <div class="card-head"><h2>Results</h2><span class="hint">phase mean, first 0.4 s after each switch left out</span>
-      <div class="right"><a class="btn small" id="csv" href="#" download style="display:inline-flex;align-items:center;text-decoration:none">CSV</a></div></div>
+    <div class="card-head"><h2>Results</h2><span class="hint">phase mean, first 0.4 s after each switch left out · η without the enable-LED path · pad and path from scope CH2</span>
+      <div class="right"><a class="btn small" id="pdf" href="#" download style="display:inline-flex;align-items:center;text-decoration:none" title="board report in datasheet style: summary, electrical characteristics against the LM2596 datasheet, typical characteristics, waveforms, all values">PDF</a>
+        <a class="btn small" id="csv" href="#" download style="display:inline-flex;align-items:center;text-decoration:none">CSV</a></div></div>
     <div class="table-wrap" id="results"><div class="empty">No run yet.</div></div>
+    <div class="table-wrap" id="steps"></div>
     <div class="table-wrap" id="linereg"></div>
   </section>
 
@@ -352,8 +375,15 @@
       <div class="row"><span style="width:52px">VLOAD</span><input type="number" id="chk-vload" step="0.001" placeholder="meter V">
         <button class="btn small" data-chk="vload">Check</button><span class="hint num" id="now-vload"></span></div>
       <div class="hint">Board value is the mean of the last second. OK within ±0.3 % (meter 0.1 % + 2 digits, INA226 0.1 %).</div>
-      <table id="checks"></table>
+      <div class="chk-missing" id="chk-missing" hidden></div>
+      <table id="checks" class="compact"></table>
       <div class="error" id="chk-err"></div>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Reports</h2><span class="hint">newest run per board · PDF built on click, a copy goes to reports/</span></div>
+    <div class="panel">
+      <table id="reports" class="compact"></table>
     </div>
   </section>
   <div class="error" id="err"></div>
@@ -407,7 +437,7 @@ async function init() {
   fillBoards();
   $("set-board").onchange = () => {
     const x = b.boards[$("set-board").value];
-    $("set-name").value = x ? x.name : ""; $("board-err").textContent = "";
+    $("set-name").value = x ? x.name : ""; $("board-err").textContent = ""; boardNote();
     if (state.status) render(state.status);
   };
   $("set-phase").value = d.phase_s; $("set-gap").value = d.gap_s;
@@ -417,7 +447,8 @@ async function init() {
     api("/api/pico/en", { n: +el.dataset.en, on: !el.classList.contains("active") }).then(() => report()).catch(report));
   document.querySelectorAll("[data-load]").forEach(el => el.onclick = () =>
     api("/api/pico/load", { n: +el.dataset.load, on: !el.classList.contains("active") }).then(() => report()).catch(report));
-  document.querySelectorAll("#set-ch input, #set-ph input, #set-vin, #set-phase, #set-gap, #set-supply").forEach(el => el.oninput = showPlan);
+  document.querySelectorAll("#set-ch input, #set-ph input, #set-vin, #set-phase, #set-gap, #set-supply, #set-scope, #set-ripple, #set-hold").forEach(el => el.oninput = showPlan);
+  document.addEventListener("click", unlockAudio);      // any click (Start, Continue, Repeat) allows sound
   // phase and gap time: whole half seconds, also when typed by hand (2,3 -> 2.5)
   for (const [id, lo] of [["set-phase", 1], ["set-gap", 0]])
     $(id).onchange = () => { const v = Number($(id).value); $(id).value = Math.max(lo, Math.round((Number.isFinite(v) ? v : lo) * 2) / 2); showPlan(); };
@@ -447,6 +478,9 @@ function readSettings() {
     phase_s: +$("set-phase").value, gap_s: +$("set-gap").value,
     jumper_prompt: $("set-jumper").checked, supply_off_at_end: $("set-psuoff").checked,
     scope_capture: $("set-scope").checked,
+    ripple: $("set-scope").checked && $("set-ripple").checked,
+    load_step: false,
+    hold_s: $("set-scope").checked && $("set-hold").checked ? 10 : 0,
     name: $("set-name").value.trim(),
     board: $("set-board").value ? Number($("set-board").value) : null,
   };
@@ -467,8 +501,13 @@ function showPlan() {
   $("vin-hint").textContent = `Volts, one value per point, separated by spaces: 8 16 24 = three points. ` +
     `Decimals with point or comma (7.5). Allowed ${state.board.vin_range[0]}–${state.board.vin_range[1]} V.`;
   const points = s.use_supply ? s.vin_points.length : 1;
-  const secs = s.channels.length * points * (s.phases.length * s.phase_s + s.gap_s + 0.6 + (s.use_supply ? 1.5 : 0));
-  $("plan").textContent = `${s.channels.length} ch × ${points} VIN × ${s.phases.length} phases · about ${Math.round(secs)} s plus Load Select moves`;
+  const cap = s.scope_capture ? 2 : 0;
+  const secs = s.channels.length * points * (s.phases.length * (s.phase_s + cap) + s.gap_s + 0.6 + (s.use_supply ? 1.5 : 0)
+                                             + (s.load_step ? 2 * (0.6 + 3) : 0));
+  $("plan").textContent = `${s.channels.length} ch × ${points} VIN × ${s.phases.length} phases${s.load_step ? " + 2 load steps" : ""} · about ${Math.round(secs)} s plus Load Select moves`;
+  // the options build on each other: output pad needs the scope, the load step needs the output pad
+  $("set-ripple").disabled = !s.scope_capture;
+  $("set-hold").disabled = !s.scope_capture;
   $("set-vin").disabled = !s.use_supply;
 }
 
@@ -497,6 +536,30 @@ $("scope-conn").onclick = async () => {
     report();
   } catch (e) { report(e); }
 };
+// Scan: every address of the PC's subnets on the SCPI port; an RTM found goes into the field. A subnet
+// typed into the field first ("192.168.77.0/24" or any address in it) is scanned as well.
+$("scope-scan").onclick = async () => {
+  const btn = $("scope-scan"), typed = $("scope-addr").value.trim();
+  const subnet = /^\d+\.\d+\.\d+\.\d+(\/\d+)?$/.test(typed) ? typed : "";
+  btn.disabled = true; btn.textContent = "Scanning…";
+  try {
+    const r = await api("/api/scope/scan" + (subnet ? "?subnet=" + encodeURIComponent(subnet) : ""));
+    const ok = r.found.filter(d => d.reachable), away = r.found.filter(d => !d.reachable);
+    const opts = ok.map(d => `<option value="${d.resource}">${d.identity || "no *IDN? answer"}</option>`);
+    $("scope-list").innerHTML = opts.join("") + `<option value="${state.status?.scope.default || ""}"></option><option value="SIM"></option>`;
+    const rtm = ok.filter(d => d.rtm);
+    if (rtm.length) { $("scope-addr").value = rtm[0].resource; $("scope-addr").dataset.prev = rtm[0].resource; }
+    // answered the call on the cable but no connection: its IP is in another subnet than the PC's
+    const awayText = away.map(d => `${d.rtm ? "RTM" : "instrument"} found at ${d.ip} (${d.via}), not reachable: `
+      + `not in your PC's subnet (PC: ${r.own.join(", ") || "?"}). Put scope and PC into one subnet`).join(" · ");
+    report(rtm.length ? (awayText ? new Error(awayText) : null)
+      : new Error(awayText || (`no RTM found in ${r.subnets.join(", ") || "no subnet"}`
+        + (ok.length ? ` (answered: ${ok.map(d => d.ip).join(", ")})` : "")
+        + ", no answer on the cable either (mDNS, VXI-11)"
+        + " · type the scope's subnet (e.g. 192.168.77.0/24) into the field and scan again")));
+  } catch (e) { report(e); }
+  btn.disabled = false; btn.textContent = "Scan";
+};
 $("scope-addr").onfocus = () => { $("scope-addr").dataset.prev = $("scope-addr").value; $("scope-addr").value = ""; };
 $("scope-addr").onblur = () => { if (!$("scope-addr").value) $("scope-addr").value = $("scope-addr").dataset.prev || ""; };
 // Gallery over the scope pictures of the shown run, in run order: ‹ › or ← →, film strip grouped by
@@ -523,7 +586,7 @@ function galleryOpen(items, i) {
     groups[groups.length - 1].js.push(j);
   });
   $("viewer-film").innerHTML = groups.map(gr => `<div class="grp"><span class="gl">CH${gr.k.ch}${gr.k.vin_set != null ? ` · ${gr.k.vin_set} V` : ""}</span>
-    <div class="gi">${gr.js.map(j => `<img data-j="${j}" src="${snapUrl(g.items[j].sc.png)}" title="${names[g.items[j].phase]}" alt="">`).join("")}</div></div>`).join("");
+    <div class="gi">${gr.js.map(j => `<img data-j="${j}" src="${snapUrl(g.items[j].sc.png)}" title="${phaseTitle(g.items[j].phase)}" alt="">`).join("")}</div></div>`).join("");
   $("viewer-film").querySelectorAll("img").forEach(im => im.onclick = () => galleryShow(+im.dataset.j));
   $("viewer").hidden = false;
   galleryShow(g.i);
@@ -532,20 +595,13 @@ function galleryShow(i) {
   const g = state.gallery, n = g.items.length;
   if (!n) return;
   g.i = (i + n) % n;                                   // wraps around at both ends
-  const k = g.items[g.i], sc = k.sc, r = k.r, names = state.board.phases;
+  const k = g.items[g.i], sc = k.sc;
   $("viewer-img").src = snapUrl(sc.png);
-  $("viewer-cap").textContent = `CH${k.ch} ${chName(k.ch)}${k.vin_set != null ? ` · ${k.vin_set} V` : ""} · ${names[k.phase]}`;
+  $("viewer-cap").textContent = `CH${k.ch} ${chName(k.ch)}${k.vin_set != null ? ` · ${k.vin_set} V` : ""} · ${phaseTitle(k.phase)}`;
   $("viewer-pos").textContent = `${g.i + 1} / ${n}`;
   $("viewer-sim").hidden = !shownRun()?.scope_sim;
   const f = (label, v) => `<div><span>${label}</span><b>${v}</b></div>`;
-  $("viewer-facts").innerHTML =
-    (sc.f_sw != null ? f("f_sw", `${fmt(sc.f_sw / 1000, 1)} kHz`) + f("duty", `${fmt(sc.duty * 100, 1)} %`) +
-                       f("period", spreadHtml(sc)) : f("scope", sc.error || "no f_sw")) +
-    (sc.tdiv_us != null ? f("window", `${fmt(sc.tdiv_us, 0)} µs/div`) : "") +
-    (sc.vpp != null ? f("Vpp", `${fmt(sc.vpp, 2)} V`) : "") +
-    (r.vin != null ? f("VIN", `${fmt(r.vin, 3)} V`) : "") +
-    (r.vload != null ? f("VLOAD", `${fmt(r.vload, 3)} V`) + f("Iload", `${fmt(r.iload * 1000, 0)} mA`) : "") +
-    (r.eta != null ? f("η", `${fmt(r.eta * 100, 1)} %`) : "");
+  $("viewer-facts").innerHTML = snapFacts(k, f);
   $("viewer-film").querySelectorAll("img").forEach(im => {
     const on = +im.dataset.j === g.i;
     im.classList.toggle("on", on);
@@ -559,16 +615,18 @@ $("start").onclick = () => {
     $("board-err").textContent = "Choose the board first: it names CH4 and the run."; $("set-board").focus(); return;
   }
   if (bad) { $("vin-err").textContent = bad; $("set-vin").focus(); return; }
-  api("/api/run/start", s).then(() => { closeView(); report(); }).catch(report);
+  unlockAudio();
+  api("/api/run/start", s).then(() => { closeView(); report(); loadRuns().catch(report); }).catch(report);
 };
 
 // ---- saved runs: one folder per run (runs\<stamp>), opened here from its run file ----
 function runLabel(r) {
   const chs = r.channels.length === 4 ? "CH1–4" : r.channels.map(c => "CH" + c).join(" ");
-  return `${r.name ? r.name + " · " : r.board ? `Board ${r.board} · ` : ""}${r.stamp} · ${chs}${r.vin_points.length ? " · " + r.vin_points.join("/") + " V" : ""}${r.scope ? (r.scope_sim ? " · SIM scope" : " · scope") : ""}${r.state !== "done" ? " · " + r.state : ""}`;
+  return `${r.sim ? "SIM · " : ""}${r.partial ? "partial, merged · " : ""}${r.name ? r.name + " · " : r.board ? `Board ${r.board} · ` : ""}${r.stamp} · ${chs}${r.vin_points.length ? " · " + r.vin_points.join("/") + " V" : ""}${r.scope ? (r.scope_sim ? " · SIM scope" : " · scope") : ""}${r.state !== "done" ? " · " + r.state : ""}`;
 }
 async function loadRuns() {
   const list = await api("/api/runs"), sel = $("run-pick"), keep = state.view?.run.stamp || "";
+  state.runs = list; boardNote();
   sel.innerHTML = `<option value="">current</option>` + list.map(r => `<option value="${r.stamp}">${runLabel(r)}</option>`).join("");
   sel.value = list.some(r => r.stamp === keep) ? keep : "";
 }
@@ -613,6 +671,26 @@ function renameOpen(on) {
   $("rename-box").hidden = !on; $("run-name").hidden = on; $("rename").hidden = on;
   if (on) { $("rename-input").value = shownRun()?.settings.name || ""; $("rename-input").focus(); }
 }
+// The board's recorded run (one per board): a new run for that board goes into it channel by channel.
+function boardRecord(board) {
+  return (state.runs || []).find(r => r.board === board && !r.partial && !r.sim && r.format === state.board.run_format) || null;   // newest first
+}
+function boardNote() {
+  const n = Number($("set-board").value), rec = n ? boardRecord(n) : null;
+  $("board-note").textContent = !n ? "" : rec
+    ? `Board ${n} is recorded in run ${rec.stamp} (${rec.channels.map(c => "CH" + c).join(" ")}). The channels measured now replace or add those channels there; nothing else is saved. SIM runs are never saved.`
+    : `Board ${n} has no recorded run yet: this run becomes it.`;
+}
+$("del").onclick = () => { $("del").hidden = true; $("del-confirm").hidden = false; };
+$("del-no").onclick = () => { $("del").hidden = false; $("del-confirm").hidden = true; };
+$("del-yes").onclick = async () => {
+  const run = shownRun(); if (!run) return;
+  try {
+    await api(`/api/runs/${encodeURIComponent(run.stamp)}/delete`, {});
+    $("del").hidden = false; $("del-confirm").hidden = true;
+    closeView(); await loadRuns();
+  } catch (e) { report(e); }
+};
 $("rename").onclick = () => renameOpen(true);
 $("repeat").onclick = async () => {
   const run = shownRun(); if (!run) return;
@@ -633,6 +711,10 @@ $("rename-save").onclick = async () => {
 $("rename-input").onkeydown = e => { if (e.key === "Enter") $("rename-save").click(); if (e.key === "Escape") renameOpen(false); };
 $("run-pick").onchange = () => openView($("run-pick").value).catch(report);
 $("stop").onclick = () => api("/api/run/stop", {}).catch(report);
+// the hold window sits after this script in the page: bind by delegation, not by $("hold-stop")
+document.addEventListener("click", e => {
+  if (e.target && e.target.id === "hold-stop") { $("hold").hidden = true; api("/api/run/stop", {}).catch(report); }
+});
 $("go").onclick = () => api("/api/run/continue", { skip: false }).catch(report);
 $("skip").onclick = () => api("/api/run/continue", { skip: true }).catch(report);
 
@@ -654,7 +736,8 @@ $("zero").onclick = () => api("/api/pico/zero", {}).then(() => report()).catch(r
 document.querySelectorAll("[data-chk]").forEach(el => el.onclick = async () => {
   const which = el.dataset.chk, v = $("chk-" + which).value;
   if (v === "" || +v <= 0) { report(new Error("Enter the meter reading first"), "chk-err"); return; }
-  try { await api("/api/check/voltage", { which, dmm: +v }); report(null, "chk-err"); } catch (e) { report(e, "chk-err"); }
+  const board = $("set-board").value ? Number($("set-board").value) : null;
+  try { await api("/api/check/voltage", { which, dmm: +v, board }); report(null, "chk-err"); } catch (e) { report(e, "chk-err"); }
 });
 
 // ---- polling -------------------------------------------------------------
@@ -667,6 +750,12 @@ async function tick() {
     state.next = st.next;
     if (state.samples.length > 6000) state.samples.splice(0, state.samples.length - 6000);
     render(st);
+    // the reports list: on start, after every run and check, else every 15 s
+    const key = `${st.run?.stamp}|${st.run?.state}|${st.checks.length}`;
+    if (key !== state.reportsKey || Date.now() - (state.reportsAt || 0) > 15000) {
+      state.reportsKey = key; state.reportsAt = Date.now();
+      api("/api/reports").then(renderReports).catch(() => {});
+    }
   } catch (e) {
     // a fetch failure means the server is gone; anything else is a bug in this page: show it as it is
     report(e instanceof TypeError && /fetch/i.test(e.message) ? new Error("server not reachable") : e);
@@ -675,8 +764,70 @@ async function tick() {
   setTimeout(tick, 300);
 }
 
+function renderReports(list) {
+  const warn = t => `<span style="color:var(--warn)">${t}</span>`;
+  $("reports").innerHTML = `<tr><th style="text-align:left">Board</th><th style="text-align:left">Run</th><th>CH</th><th>Check</th><th></th></tr>` +
+    list.map(b => {
+      const chs = b.channels.length === 4 ? "4/4" : b.stamp ? warn(`${b.channels.length}/4`) : "–";
+      const chk = b.checked.length === 2 ? `<span style="color:var(--ok)">✓</span>` : b.stamp ? warn(b.checked.length ? "half" : "missing") : "–";
+      const pdf = b.stamp ? `<a class="btn small" href="/api/runs/${encodeURIComponent(b.stamp)}/pdf" download
+        style="text-decoration:none;padding:2px 8px">PDF</a>` : "";
+      return `<tr title="${b.ch4}"><td style="text-align:left">B${b.board} <span class="hint">${b.ch4.replace(/counterfeit/i, "").trim()}</span></td>
+        <td style="text-align:left" class="num">${b.stamp ? b.stamp.slice(4, 8).replace(/(..)(..)/, "$2.$1.") + " " + b.stamp.slice(9, 11) + ":" + b.stamp.slice(11, 13) : warn("not measured")}</td>
+        <td class="num">${chs}</td><td>${chk}</td><td>${pdf}</td></tr>`;
+    }).join("");
+}
+
+// ---- timed probe hold: countdown with beeps, capture, release ------------------------------------
+let audio = null, holdKey = "", holdTimer = null, holdHide = null;
+function unlockAudio() {                 // browsers allow sound only after a click: called from Start / Continue
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) { audio = null; }
+}
+function beep(freq, ms, delay = 0) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + delay;
+  o.frequency.value = freq; o.connect(g); g.connect(audio.destination);
+  g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t + ms / 1000);
+  o.start(t); o.stop(t + ms / 1000 + 0.03);
+}
+function renderHold(run) {
+  // One countdown per VIN point, then the probes are held through all phases and load steps (20-30 s).
+  const h = (run && run.hold) || {}, el = $("hold");
+  const live = run && run.settings && run.settings.hold_s && h.seq;
+  if (!live) { el.hidden = true; return; }
+  const key = `${h.seq}|${h.state}|${h.retry || 0}`;
+  if (key === holdKey) return;
+  const prev = holdKey;
+  holdKey = key;
+  clearTimeout(holdHide);
+  const show = (n, cls, w, sub) => { el.hidden = false; el.className = cls; $("hold-n").textContent = n; $("hold-w").textContent = w; $("hold-s").textContent = sub || ""; };
+  if (h.state === "hold") {
+    clearInterval(holdTimer);
+    let n = h.s;
+    show(n, "", h.what, "get ready to hold");
+    beep(880, 120);
+    holdTimer = setInterval(() => {
+      n -= 1;
+      if (n > 0) { show(n, "", h.what, "get ready to hold"); beep(880, 120); }
+      else { clearInterval(holdTimer); show("HOLD", "go", h.what, "the whole channel, keep still"); beep(1320, 450); }
+    }, 1000);
+  } else if (h.state === "capture" && h.retry && !prev.endsWith(`|${h.retry}`)) {
+    clearInterval(holdTimer);
+    beep(330, 350);
+    show("HOLD", "bad", h.what, h.note || "probe slipped: put it back, keep holding");
+  } else if (h.state === "capture") {
+    if (!holdTimer || el.hidden) show("HOLD", "go", h.what, "keep still");
+  } else if (h.state === "release") {
+    clearInterval(holdTimer); holdTimer = null;
+    beep(660, 110); beep(660, 110, 0.18);
+    show("✓", "ok", "release", "");
+    holdHide = setTimeout(() => { el.hidden = true; }, 1500);
+  }
+}
+
 function render(st) {
   const run = st.run, active = run && (run.state === "running" || run.state === "waiting");
+  renderHold(active ? run : null);
   $("pico-dot").classList.toggle("on", st.pico.connected);
   $("psu-dot").classList.toggle("on", st.supply.connected);
   $("pico-conn").textContent = st.pico.connected ? "Disconnect" : "Connect";
@@ -701,6 +852,7 @@ function render(st) {
   $("scope-dot").classList.toggle("on", sc.connected);
   $("scope-conn").textContent = sc.connected ? "Disconnect" : "Connect";
   $("scope-addr").disabled = sc.connected;
+  $("scope-scan").disabled = sc.connected || $("scope-scan").textContent !== "Scan";
   if (!$("scope-addr").dataset.init) {
     $("scope-list").innerHTML = `<option value="${sc.default}"></option><option value="SIM"></option>`;
     if (!$("scope-addr").value) $("scope-addr").value = sc.default;
@@ -722,6 +874,8 @@ function render(st) {
   $("inl-sub").textContent = !waiting ? "" : noOut
     ? `VLOAD ${fmt(run.current.vload, 3)} V after EN${run.current.vin_set != null ? ` at ${run.current.vin_set} V in` : ""}. ` +
       `Is Load Select on CH${run.current.ch}? Fix it, then retry`
+    : run.settings.ripple
+    ? `Set the jumper and move both probes: CH1 to the CH${run.current.ch} switch node, CH2 to its output pad, then continue`
     : run.settings.scope_capture
     ? `Set the jumper and move the scope probe to the CH${run.current.ch} switch node, then continue`
     : "Set the jumper on the board, then continue";
@@ -743,9 +897,17 @@ function render(st) {
   document.querySelectorAll("[data-en],[data-load]").forEach(el => el.disabled = !manual);
   $("zero").disabled = !manual;
   $("offset").textContent = st.pico.connected ? `Iload offset ${fmt(st.iload_offset * 1000, 2)} mA` : "";
-  $("checks").innerHTML = st.checks.length ? `<tr><th>Time</th><th>Signal</th><th>Board</th><th>Meter</th><th>Dev.</th></tr>` +
-    st.checks.slice().reverse().map(c => `<tr><td>${c.time.slice(11)}</td><td>${c.which.toUpperCase()}</td><td class="num">${fmt(c.board, 4)}</td>
-      <td class="num">${fmt(c.dmm, 4)}</td><td class="num" style="color:var(--${c.ok ? "ok" : "bad"})">${c.dev_pct > 0 ? "+" : ""}${fmt(c.dev_pct, 3)} %</td></tr>`).join("") : "";
+  // only the chosen board's checks (each board has its own INA226s); orange note while one is missing
+  const bsel = $("set-board").value ? Number($("set-board").value) : null;
+  const mine = st.checks.filter(c => bsel != null && c.board_no === bsel);
+  const missing = ["vin", "vload"].filter(w => !mine.some(c => c.which === w));
+  $("chk-missing").hidden = bsel == null || !missing.length;
+  if (bsel != null && missing.length)
+    $("chk-missing").textContent = `Board ${bsel}: ${missing.map(w => w.toUpperCase()).join(" and ")} not checked yet `
+      + `(16–20 V, one channel on, LOAD1). The report says "not checked" until then.`;
+  $("checks").innerHTML = mine.length ? `<tr><th>Time</th><th>Board</th><th>Signal</th><th>Reading</th><th>Meter</th><th>Dev.</th></tr>` +
+    mine.slice(-6).reverse().map(c => `<tr><td>${c.time.slice(11, 16)}</td><td>${c.board_no != null ? "B" + c.board_no : "–"}</td><td>${c.which.toUpperCase()}</td><td class="num">${fmt(c.board, 3)}</td>
+      <td class="num">${fmt(c.dmm, 3)}</td><td class="num" style="color:var(--${c.ok ? "ok" : "bad"})">${c.dev_pct > 0 ? "+" : ""}${fmt(c.dev_pct, 2)} %</td></tr>`).join("") : "";
   const ps = st.pico.state;
   if (ps) {
     document.querySelectorAll("[data-en]").forEach(el => el.classList.toggle("active", ps.en[el.dataset.en - 1]));
@@ -758,18 +920,25 @@ function render(st) {
     $("run-name").style.color = shown?.settings.name ? "" : "var(--muted)";
     $("rename").hidden = !shown;
   }
-  const reps = (shown?.repeats || []).map(r => `CH${r.ch} repeated (run ${r.by})`).join(" · ");
+  const reps = (shown?.repeats || []).map(r => `CH${r.ch} ${r.added ? "added" : "re-measured"} ${r.by}`).join(" · ");
   $("live-hint").textContent = (state.view ? `runs\\${shown.stamp} · ${shown.state} · opened from its file`
-                                           : shown?.merge_into ? `repeat for run ${shown.merge_into}: replaces its channel when done`
+                                           : shown?.sim ? "SIM run: not saved"
+                                           : shown?.merge_into ? `goes channel by channel into run ${shown.merge_into}, not saved on its own`
                                            : "click a legend entry to hide it; the axis rescales") + (reps ? " · " + reps : "");
+  $("delete-box").hidden = !state.view;
+  if (shown?.message && !active && shown.merge_into && !state.view) $("live-hint").textContent += " · " + shown.message;
   // repeat one channel of a finished run (not while a run is active, not for a repeat run itself)
-  const canRepeat = shown && !active && !["running", "waiting"].includes(shown.state) && !shown.merge_into;
+  const canRepeat = shown && !active && !["running", "waiting"].includes(shown.state) && !shown.merge_into
+                    && (state.view || shown.recorded);
+  if (state.wasActive && !active) loadRuns().catch(report);      // a run just ended: the list changed
+  state.wasActive = active;
   $("repeat-box").hidden = !canRepeat;
   if (canRepeat && $("repeat-ch").dataset.stamp !== shown.stamp) {
     $("repeat-ch").innerHTML = shown.settings.channels.map(c => `<option value="${c}">CH${c}</option>`).join("");
     $("repeat-ch").dataset.stamp = shown.stamp;
   }
-  $("csv").hidden = !shown;
+  $("csv").hidden = $("pdf").hidden = !shown;
+  if (shown) { $("pdf").href = `/api/runs/${encodeURIComponent(shown.stamp)}/pdf`; $("pdf").download = ""; }
   if (shown) { $("csv").href = `/api/runs/${encodeURIComponent(shown.stamp)}/csv`; $("csv").download = `rail_${shown.stamp}.csv`; }
   renderNow(); renderTiles(shown); renderResults(shown); drawChart();
 }
@@ -821,6 +990,33 @@ function snapCaption(sc) {
   if (sc.error && sc.f_sw == null) return sc.error;
   return `${fmt(sc.f_sw / 1000, 1)} kHz · D ${fmt(sc.duty * 100, 0)} %`;
 }
+function phaseTitle(p) {
+  return p === "STEP_up" ? "load step LOAD1 → LOAD1+2" : p === "STEP_down" ? "load step LOAD1+2 → LOAD1" : state.board.phases[p] || p;
+}
+// The numbers to a scope picture, for the hover tip and the gallery. f(label, value) makes one entry.
+function snapFacts(k, f) {
+  const sc = k.sc, r = k.r || {};
+  if (k.step) {
+    if (sc.error) return f("step", sc.error);
+    return f("load", `${fmt(sc.i_before, 2)} → ${fmt(sc.i_after, 2)} A`) +
+      f(sc.peak_mv < 0 ? "dip" : "overshoot", `${fmt(sc.peak_mv, 0)} mV · raw ${fmt(sc.peak_raw_mv, 0)} mV`) +
+      f("recovery", sc.not_settled ? `<mark class="flag">not settled in ${fmt(sc.tdiv_us * 8, 0)} µs</mark>`
+                                   : `${fmt(sc.recovery_us, 0)} µs to ±${fmt(sc.band_mv, 0)} mV`) +
+      f("shift", `${fmt(sc.shift_mv, 0)} mV`) + f("window", `${fmt(sc.tdiv_us, 0)} µs/div`) +
+      (sc.clipped ? f("CH2", `<mark class="flag">off screen</mark>`) : "");
+  }
+  const o = r.out;
+  return (sc.f_sw != null ? f("f_sw", `${fmt(sc.f_sw / 1000, 1)} kHz`) + f("duty", `${fmt(sc.duty * 100, 1)} %`) +
+                            f("period", spreadHtml(sc)) : f("scope", sc.error || "no f_sw")) +
+    (sc.tdiv_us != null ? f("window", `${fmt(sc.tdiv_us, 0)} µs/div`) : "") +
+    (sc.vpp != null ? f("Vpp", `${fmt(sc.vpp, 2)} V`) : "") +
+    (o ? (o.error ? f("output", `<mark class="flag">${o.error}</mark>`)
+                  : f("ripple", `${fmt(o.ripple_vpp_mv, 1)} mVpp · ${fmt(o.ripple_rms_mv, 1)} mV rms`) + f("pad", `${fmt(o.vpad, 3)} V`)) : "") +
+    (r.vin != null ? f("VIN", `${fmt(r.vin, 3)} V`) : "") +
+    (r.vload != null ? f("VLOAD", `${fmt(r.vload, 3)} V`) + f("Iload", `${fmt(r.iload * 1000, 0)} mA`) : "") +
+    (r.eta != null ? f("η", `${fmt(r.eta * 100, 1)} %`) : "") +
+    (r.p_reg != null ? f("regulator, no load", `${fmt(r.p_reg * 1000, 1)} mW`) : "");
+}
 const THUMB_ASPECT = 0.6;                                   // RTM2034 screenshot 800 x 480
 function renderStrip() {
   const run = shownRun(), geo = GRAPHS.i.geo;
@@ -828,20 +1024,30 @@ function renderStrip() {
   $("strip-wrap").hidden = !on;
   $("strip-sim").hidden = !run?.scope_sim;
   if (!on || !geo) return;
-  const names = state.board.phases, b = state.board;
-  const items = (geo.blocks || []).map(k => {
+  const b = state.board, steps = run.transients || [];
+  const order = [...run.settings.phases, ...(run.settings.load_step ? ["STEP_up", "STEP_down"] : [])];
+  const items = [];
+  for (const k of geo.blocks || []) {
+    if (k.phase === "STEP") {
+      for (const edge of ["up", "down"]) {
+        const x = steps.find(t => t.ch === k.ch && t.vin_set === k.vin_set && t.edge === edge);
+        if (x) items.push({ ...k, phase: "STEP_" + edge, step: true, r: {}, sc: x });
+      }
+      continue;
+    }
     const r = run.rows.find(x => x.ch === k.ch && x.vin_set === k.vin_set && x.phase === k.phase);
-    return r?.scope ? { ...k, r, sc: r.scope } : null;
-  }).filter(Boolean);
-  // Thumbnails share the width of their VIN block, in phase order (LOAD1 | LOAD2 | LOAD1+2), so they
-  // sit under the block they belong to. One width for all: from the narrowest finished VIN block.
-  const nph = run.settings.phases.length;
+    if (r?.scope) items.push({ ...k, r, sc: r.scope });
+  }
+  // Thumbnails share the width of their VIN block, in phase order (NO LOAD | LOAD1 | LOAD2 | LOAD1+2 |
+  // the two load steps), so they sit under the block they belong to. One width for all: from the
+  // narrowest finished VIN block.
+  const nph = order.length;
   const vw = (geo.vins || []).filter(v => !v.growing).map(v => v.xe - v.xs);
   const slot = (vw.length ? Math.min(...vw) : 200) / nph;
   const w = Math.max(24, Math.min(160, Math.round(slot - 6)));
   for (const k of items) {
     const v = (geo.vins || []).find(x => x.ch === k.ch && x.vin_set === k.vin_set);
-    const j = run.settings.phases.indexOf(k.phase);
+    const j = order.indexOf(k.phase);
     const left = v ? v.xs + ((v.xe - v.xs) - nph * slot) / 2 : k.xs;
     k.cx = v ? Math.max(v.xs, left) + (j + 0.5) * slot : (k.xs + k.xe) / 2;
   }
@@ -851,30 +1057,27 @@ function renderStrip() {
   if (strip.dataset.key === key) return;                    // redraw only when something changed
   strip.dataset.key = key;
   strip.style.height = `${hImg + (cap ? 20 : 6)}px`;
-  let h = cap ? `<div class="unit" style="left:0;width:${geo.x0 - 8}px;top:${hImg + 2}px">kHz</div>` : "";
+  let h = cap ? `<div class="unit" style="left:0;width:${geo.x0 - 8}px;top:${hImg + 2}px">${run.settings.load_step ? "kHz · mV" : "kHz"}</div>` : "";
   items.forEach((k, j) => {
     const x = k.cx - w / 2;
-    const bad = k.sc.f_sw == null || (k.sc.spread ?? 0) > SPREAD_FLAG;
+    const bad = k.step ? !!(k.sc.error || k.sc.not_settled) : k.sc.f_sw == null || (k.sc.spread ?? 0) > SPREAD_FLAG;
+    const capTxt = k.step ? (k.sc.peak_mv == null ? "–" : fmt(k.sc.peak_mv, 0))
+                          : k.sc.f_sw == null ? "–" : fmt(k.sc.f_sw / 1000, w >= 44 ? 1 : 0);
     h += `<div class="th" data-j="${j}" style="left:${x}px;width:${w}px">` +
          (k.sc.png ? `<img src="${snapUrl(k.sc.png)}" alt="" style="height:${hImg}px;object-fit:contain">`
                    : `<div style="height:${hImg}px;border:1px dashed var(--bad);border-radius:3px"></div>`) +
-         (cap ? `<div class="c${bad ? " bad" : ""}">${k.sc.f_sw == null ? "–" : fmt(k.sc.f_sw / 1000, w >= 44 ? 1 : 0)}</div>` : "") + `</div>`;
+         (cap ? `<div class="c${bad ? " bad" : ""}">${capTxt}</div>` : "") + `</div>`;
   });
   strip.innerHTML = h + `<div class="tip" id="tip-s" hidden></div>`;
   const tip = $("tip-s");
   strip.querySelectorAll(".th").forEach(el => {
     const k = items[+el.dataset.j];
-    const title = `CH${k.ch} ${chName(k.ch)}${k.vin_set != null ? ` · ${k.vin_set} V` : ""} · ${names[k.phase]}`;
+    const title = `CH${k.ch} ${chName(k.ch)}${k.vin_set != null ? ` · ${k.vin_set} V` : ""} · ${phaseTitle(k.phase)}`;
     el.onmouseenter = () => {
       const row = (n, v) => `<i></i><span>${n}</span><b>${v}</b>`;
-      const sc = k.sc, r = k.r;
+      const sc = k.sc;
       tip.innerHTML = `<div class="h">${title}${run.scope_sim ? ` <span class="simtag">SIMULATED DATA</span>` : ""}</div><div class="r">` +
-        (sc.f_sw != null ? row("f_sw", `${fmt(sc.f_sw / 1000, 1)} kHz`) + row("duty", `${fmt(sc.duty * 100, 1)} %`) +
-                           row("period", spreadHtml(sc))
-                         : row("scope", sc.error || "no f_sw")) +
-        (sc.vpp != null ? row("Vpp", `${fmt(sc.vpp, 2)} V`) : "") +
-        (r.vload != null ? row("VLOAD", `${fmt(r.vload, 3)} V`) + row("Iload", `${fmt(r.iload * 1000, 0)} mA`) : "") +
-        `</div>${sc.png ? `<img src="${snapUrl(sc.png)}" alt="">` : ""}`;
+        snapFacts(k, row) + `</div>${sc.png ? `<img src="${snapUrl(sc.png)}" alt="">` : ""}`;
       tip.hidden = false;
       const cx = k.cx, tw = tip.offsetWidth;
       tip.style.left = `${Math.max(0, Math.min(geo.W - tw, cx - tw / 2))}px`;
@@ -889,18 +1092,38 @@ function renderStrip() {
 }
 
 function renderResults(run) {
-  if (!run || !run.table.length) { $("results").innerHTML = `<div class="empty">No run yet.</div>`; $("linereg").innerHTML = ""; return; }
-  const phases = run.settings.phases, names = state.board.phases, b = state.board;
-  let h = `<table><tr><th>Channel</th><th>VIN</th>${phases.map(p => `<th colspan="3">${names[p]}</th>`).join("")}<th>Load reg.</th></tr>
-    <tr class="sub"><th></th><th>V</th>${phases.map(() => `<th>VLOAD V</th><th>Iload A</th><th>η %</th>`).join("")}<th>mV (ΔI A)</th></tr>`;
+  if (!run || !run.table.length) { $("results").innerHTML = `<div class="empty">No run yet.</div>`; $("linereg").innerHTML = ""; $("steps").innerHTML = ""; return; }
+  const phases = run.settings.phases, names = state.board.phases, b = state.board, rip = !!run.settings.ripple;
+  const per = rip ? 4 : 3, ends = rip ? 3 : 1;
+  const third = p => p === "L0" ? "P reg mW" : "η %";
+  let h = `<table><tr><th>Channel</th><th>VIN</th>${phases.map(p => `<th colspan="${per}">${names[p]}</th>`).join("")}<th>Load reg.</th>${rip ? "<th>at pad</th><th>path</th>" : ""}</tr>
+    <tr class="sub"><th></th><th>V</th>${phases.map(p => `<th>VLOAD V</th><th>Iload A</th><th>${third(p)}</th>${rip ? "<th>ripple mVpp</th>" : ""}`).join("")}<th>mV (ΔI A)</th>${rip ? "<th>mV</th><th>mΩ</th>" : ""}</tr>`;
   for (const l of run.table) {
     const head = `<td>CH${l.ch} ${chName(l.ch)}</td><td class="num">${l.vin != null ? fmt(l.vin, 2) : (l.vin_set ?? "–")}</td>`;
-    if (l.error) { h += `<tr>${head}<td class="err" colspan="${phases.length * 3 + 1}">${l.error}</td></tr>`; continue; }
+    if (l.error) { h += `<tr>${head}<td class="err" colspan="${phases.length * per + ends}">${l.error}</td></tr>`; continue; }
     h += `<tr>${head}${phases.map(p => { const x = l.phases[p];
-      return x ? `<td class="num">${fmt(x.vload, 3)}</td><td class="num">${fmt(x.iload, 3)}</td><td class="num">${x.eta == null ? "–" : fmt(100 * x.eta, 1)}</td>` : `<td></td><td></td><td></td>`; }).join("")}
-      <td class="num">${l.load_reg_mv != null ? `${fmt(l.load_reg_mv, 1)} (${fmt(l.load_reg_di, 2)})` : "–"}</td></tr>`;
+      if (!x) return "<td></td>".repeat(per);
+      const third = p === "L0" ? (l.p_reg_mw == null ? "–" : fmt(l.p_reg_mw, 1)) : x.eta == null ? "–" : fmt(100 * x.eta, 1);
+      const o = x.out;
+      return `<td class="num">${fmt(x.vload, 3)}</td><td class="num">${fmt(x.iload, 3)}</td><td class="num">${third}</td>` +
+        (rip ? `<td class="num${o?.error ? " err" : ""}" title="${o?.error || ""}">${o && !o.error ? fmt(o.ripple_vpp_mv, 1) : "–"}</td>` : ""); }).join("")}
+      <td class="num">${l.load_reg_mv != null ? `${fmt(l.load_reg_mv, 1)} (${fmt(l.load_reg_di, 2)})` : "–"}</td>
+      ${rip ? `<td class="num">${l.load_reg_pad_mv != null ? fmt(l.load_reg_pad_mv, 1) : "–"}</td><td class="num">${l.r_path_mohm != null ? fmt(l.r_path_mohm, 0) : "–"}</td>` : ""}</tr>`;
   }
   $("results").innerHTML = h + "</table>";
+  const tr = run.transients || [];
+  $("steps").innerHTML = tr.length ? `<table><tr><th>Load step</th><th>VIN</th><th colspan="4">LOAD1 → LOAD1+2</th><th colspan="4">LOAD1+2 → LOAD1</th></tr>
+    <tr class="sub"><th></th><th>V</th>${"<th>ΔI A</th><th>peak mV</th><th>recovery µs</th><th>shift mV</th>".repeat(2)}</tr>
+    ${[...new Set(tr.map(x => `${x.ch}|${x.vin_set}`))].map(key => {
+      const [ch, vin] = key.split("|"), cells = ["up", "down"].map(e => {
+        const x = tr.find(t => `${t.ch}|${t.vin_set}` === key && t.edge === e);
+        if (!x) return "<td></td>".repeat(4);
+        if (x.error) return `<td class="err" colspan="4" title="${x.error}">${x.error}</td>`;
+        return `<td class="num">${fmt(x.i_after - x.i_before, 2)}</td><td class="num">${fmt(x.peak_mv, 0)}</td>` +
+          `<td class="num">${x.not_settled ? `<mark class="flag">&gt; ${fmt(x.tdiv_us * 8, 0)}</mark>` : fmt(x.recovery_us, 0)}</td><td class="num">${fmt(x.shift_mv, 0)}</td>`;
+      }).join("");
+      return `<tr><td>CH${ch} ${chName(+ch)}</td><td class="num">${vin === "null" ? "–" : vin}</td>${cells}</tr>`;
+    }).join("")}</table>` : "";
   const lr = run.line_reg || {}, chs = Object.keys(lr);
   $("linereg").innerHTML = chs.length ? `<table><tr><th>Line regulation (VLOAD spread over VIN)</th>${phases.map(p => `<th>${names[p]} mV</th>`).join("")}</tr>
     ${chs.map(ch => `<tr><td>CH${ch} ${chName(ch)}</td>${phases.map(p => `<td class="num">${lr[ch][p] != null ? fmt(lr[ch][p], 1) : "–"}</td>`).join("")}</tr>`).join("")}</table>` : "";
@@ -917,10 +1140,10 @@ const GRAPHS = {
     { key: "iin", name: "Iin", color: "--s-iin", scale: 1000, unit: "mA", dec: 1, on: true },
     { key: "iload", name: "Iload", color: "--s-iload", scale: 1000, unit: "mA", dec: 1, on: true }] },
 };
-const PHASE_LABEL = { L1: "LOAD1", L2: "LOAD2", L12: "LOAD1+2" };
-const PHASE_SHORT = { L1: "L1", L2: "L2", L12: "L1+2" };
+const PHASE_LABEL = { L0: "NO LOAD", L1: "LOAD1", L2: "LOAD2", L12: "LOAD1+2", STEP: "STEPS" };
+const PHASE_SHORT = { L0: "L0", L1: "L1", L2: "L2", L12: "L1+2", STEP: "ST" };
 // phases whose samples are measurements; the rest (off, VIN step down, zero) is drawn faint
-const MEASURED = new Set(["EN", "L1", "L2", "L12"]);
+const MEASURED = new Set(["EN", "L0", "L1", "L2", "L12", "STEP"]);
 
 function niceAxis(lo, hi, zero) {
   if (zero) lo = lo < -0.05 * Math.abs(hi) ? lo : 0;     // reading noise around 0 does not open a negative range
@@ -1085,7 +1308,7 @@ function drawGraph(g, id, all, win) {
   hoverHook(g, id);
 }
 
-const PHASE_NAME = { EN: "enable", gap: "off", discharge: "VIN step down", L1: "LOAD1", L2: "LOAD2", L12: "LOAD1+2" };
+const PHASE_NAME = { EN: "enable", gap: "off", discharge: "VIN step down", L0: "no load", L1: "LOAD1", L2: "LOAD2", L12: "LOAD1+2", STEP: "load steps" };
 function hoverHook(g, id) {
   const svg = $(g.svg), tip = $(`tip-${id}`);
   if (!svg.dataset.hooked) {
@@ -1131,5 +1354,7 @@ function hoverHook(g, id) {
 
 init().catch(e => report(e));
 </script>
+<div id="hold" hidden><div class="n" id="hold-n"></div><div class="w" id="hold-w"></div><div class="s" id="hold-s"></div>
+  <button id="hold-stop">Stop run</button></div>
 </body>
 </html>

@@ -26,8 +26,14 @@ L2 = 5.04
 iin_max_a = 1.6      # input current above this: everything off
 iload_max_a = 1.6    # INA226 full scale is 1.638 A with 50 mOhm
 
+[overhead]
+# enable LED path per channel (schematic CH4: R4 15k, D8 green, Q4 2N7002 to GND; same on CH1..CH3), in Pin while EN is on;
+# eta subtracts it. vf_led_v: typical green LED; measure it once (voltage across R4 with EN on).
+r_led_ohm = 15000
+vf_led_v = 2.0
+
 [defaults]
 vin_points = [8.0, 16.0, 24.0]
-phases = ["L1", "L2", "L12"]
+phases = ["L0", "L1", "L2", "L12"]
 phase_s = 2.5
 gap_s = 1.0
