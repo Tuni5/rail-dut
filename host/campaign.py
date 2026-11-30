@@ -164,8 +164,7 @@ def build(boards: dict, checks: dict) -> bytes:
                      f"current ΔIL = (VIN − VOUT)·D / (L·f_sw) grows with 1/f_sw.")
     if pads and pad_ref is not None:
         lines.append(f"<b>Load regulation at the output pad</b> (LOAD1 → LOAD1+2): genuine part within "
-                     f"{pad_ref:.1f} mV, counterfeits up to {max(pads):.1f} mV. Measured at the pad, where FB senses; "
-                     f"the path behind it is the same for both (CH4 position, see section 4).")
+                     f"{pad_ref:.1f} mV, counterfeits up to {max(pads):.1f} mV.")
     lines.append("<b>Every point.</b> Switching frequency and ripple separate every measured point of every "
                  "counterfeit board from the genuine part; period spread and load regulation at the pad confirm it at "
                  "most points.")
@@ -248,15 +247,11 @@ def build(boards: dict, checks: dict) -> bytes:
             ("Duty cycle (%)", "–", lambda c: rng(c, "duty", 1, 100)),
             ("VLOAD (V)", "4.829 – 5.232 (ADJ)", lambda c: rng(c, "vload", 3)),
             ("VLOAD, no load (V)", "–", lambda c: rng(c, "vload0", 3)),
-            ("No switching at no load", "–", lambda c: ", ".join(f"{v:g} V" for v in c["no_switch_vin"]) or "–"),
             ("Ripple, RMS (mV)", "–", lambda c: rng(c, "rip_rms", 1)),
             ("Ripple, peak-to-peak (mV)", "typ 25–150", lambda c: rng(c, "rip_pp", 0)),
             ("Load regulation at pad, worst (mV)", "in VOUT limit", lambda c: worst(c["pad_reg"])),
-            ("Load regulation at INA, worst (mV)", "in VOUT limit", lambda c: worst(c["load_reg"])),
             ("Line regulation (mV)", "in VOUT limit", lambda c: f"{fmt(min(c['line_reg'].values(), default=None), 1)} – "
                                                                f"{fmt(max(c['line_reg'].values(), default=None), 1)}"),
-            ("Path resistance pad → LOAD (mΩ)", "–", lambda c: f"{fmt(min(c['r_path'].values(), default=None), 1)} – "
-                                                              f"{fmt(max(c['r_path'].values(), default=None), 1)}"),
             ("Efficiency (%)", "80 typ (12 V, 3 A)", lambda c: rng(c, "eta", 1, 100))]
     for name, ds, fn in spec:
         rows.append([P(name), P(ds)] + [fn(C[b][4]) for b in order])
@@ -275,35 +270,21 @@ def build(boards: dict, checks: dict) -> bytes:
     qty = [("f_sw (kHz)", lambda c: c["f"][1], 1), ("Ripple RMS (mV)", lambda c: c["rip_rms"][1], 2),
            ("Line regulation, max (mV)", lambda c: max(c["line_reg"].values(), default=None), 1),
            ("Load reg. at pad, worst (mV)", lambda c: min((v[0] for v in c["pad_reg"].values()), default=None), 1),
-           ("η median (%)", lambda c: c["eta"][1] and c["eta"][1] * 100, 1),
-           ("Path pad → LOAD (mΩ)", lambda c: statistics.median(c["r_path"].values()) if c["r_path"] else None, 1)]
+           ("η median (%)", lambda c: c["eta"][1] and c["eta"][1] * 100, 1)]
     ext = []
-    for ch in (1, 2, 3, 4):
-        if ch == 4 and not ref:
-            continue
+    for ch in (1, 2, 3):
         first = True
         for name, fn, n in qty:
-            if ch == 4 and name.startswith(("f_sw", "Ripple", "Line", "Load", "η")):
-                continue
             vals = [fn(C[b][ch]) if ch in C[b] else None for b in nums]
             got = [v for v in vals if v is not None]
             if first and len(rows) > 1:
                 ext.append(("LINEABOVE", (0, len(rows)), (-1, len(rows)), 0.6, R.RULE))
-            label = f"CH{ch} {REF_NAMES.get(ch, '')}" if ch != 4 else "CH4 (any part)"
+            label = f"CH{ch} {REF_NAMES.get(ch, '')}"
             rows.append([P(label if first else "", "cellb"), P(name)] + [fmt(v, n) for v in vals]
                         + [fmt(max(got) - min(got), n) if len(got) > 1 else "–"])
             first = False
     story.append(Table(rows, colWidths=[24 * mm, 44 * mm] + [17 * mm] * len(nums) + [20 * mm],
                        style=tstyle(ext, fs=6.8, right_from=2), repeatRows=1))
-    if ref:
-        rp4 = [x for b in nums for x in C[b][4]["r_path"].values()]
-        rp13 = [x for b in nums for ch in (1, 2, 3) if ch in C[b] for x in C[b][ch]["r_path"].values()]
-        if rp4 and rp13:
-            story.append(P(f"Path resistance: CH4 {min(rp4):.0f}–{max(rp4):.0f} mΩ on every board, the genuine part included; "
-                           f"CH1–CH3 {min(rp13):.0f}–{max(rp13):.0f} mΩ: the CH4 position has the shorter path from VOUT "
-                           "to the LOAD net (layout; the genuine part on the same position shows the same).",
-                           "small"))
-
     # ---- 5 measurement chain -------------------------------------------------------------------
     story += [PageBreak(), P("5  Measurement chain and method", "h1"), P("INA226 against the multimeter", "h2")]
     rows = [[P(h, "head") for h in ("Board", "VIN board (V)", "VIN meter (V)", "Dev. (%)", "VLOAD board (V)",
@@ -339,13 +320,10 @@ def build(boards: dict, checks: dict) -> bytes:
                         "from the record (pulse threshold 85 % / 60 % of the span)"),
         ("Output pad", "scope CH2, second probe on VOUTn / GNDn, 20 MHz limit, scale fitted per point; ripple Vpp and "
                        "RMS; the pad mean only in differences (scope offset error about 25 mV)"),
-        ("VLOAD", "INA226 at the LOAD net behind the Load Select jumper J2: includes VOUT trace and jumper contacts "
-                  "(17–64 mΩ measured). Load regulation is therefore read at the pad"),
+        ("VLOAD", "taken behind the Load Select jumper, it includes about 20–60 mΩ of wiring; load regulation is "
+                  "therefore read at the output pad"),
         ("Not measured", "load-step response (dropped after first trials with an unreliable scope setup; the verdict "
                          "rests on frequency, ripple and load regulation) and tab temperature"),
-        ("Lesson for rev B", "a Kelvin sense from each channel's output capacitor to the load monitor, or VBUS of the "
-                             "load INA226 ahead of the jumper: the project brief expected the jumper to add a few "
-                             "milliohms, the measured path is ten times that"),
         ("Board reports", ", ".join(f"rail-dut_Board{b}_{boards[b][0]}.pdf" for b in nums)
                           + ": per-board tables, characteristics and every scope picture"),
     ]

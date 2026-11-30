@@ -466,21 +466,16 @@ def build(data: dict, run_dir: Path, board_info: dict | None = None, checks: lis
         ("Supply", f"{(data.get('supply') or '–').replace(',', ' ')} · VIN {' / '.join(f'{v:g}' for v in vins)} V"),
         ("Loads", " · ".join(f"{k} {v:g} Ω" for k, v in loads.items()) + " · LOAD1+2 in parallel"),
         # own wording, not the run file's: older runs say "VLOAD/Iload at the load shunt", but VLOAD is the LOAD net
-        ("DC measurement", "INA226 × 2, 50 mΩ shunts: U5 VIN and Iin at the input shunt R20; U6 Iload at the "
-                           "load-return shunt R21 and VLOAD at the LOAD net (see VLOAD) · "
+        ("DC measurement", "INA226 × 2, 50 mΩ shunts: VIN and IIN at the input, ILOAD and VLOAD at the load · "
                            f"phase {s.get('phase_s', '–')} s, mean after settling · gap {s.get('gap_s', '–')} s"),
         ("Efficiency", "η = POUT / (PIN − P_LED); P_LED = VIN·(VIN − Vf)/R of the board's indicator LED "
                        f"(R {fmt((setup.get('overhead') or {}).get('r_led_ohm'), 0)} Ω, "
-                       f"Vf {fmt((setup.get('overhead') or {}).get('vf_led_v'), 2)} V); η raw without it in the appendix. "
-                       "POUT at net LOAD: the loss in the pad → load path (I²·R) counts against the regulator, "
-                       "about 1 percentage point at 1.45 A"),
-        ("VLOAD", "INA226 U6 bus input at net LOAD, behind the Load Select jumper J2, against board ground: "
-                  "includes the VOUT trace and the J2 contacts (see path resistance). The regulator's own output "
-                  "is the pad voltage (scope CH2), where FB senses"),
+                       f"Vf {fmt((setup.get('overhead') or {}).get('vf_led_v'), 2)} V); η raw without it in the appendix"),
+        ("VLOAD", "taken behind the Load Select jumper, it includes about 20–60 mΩ of wiring; load regulation "
+                  "is therefore read at the output pad"),
         ("Output pad (CH2)", "spring tip at VOUTn / GNDn, DC, 20 MHz limit, same acquisition as the switch node; "
                              "scale fitted per point (10–500 mV/div), offset on the pad's mean. Ripple: Vpp and RMS "
-                             "of the record. The pad mean carries the scope's offset error (about 25 mV) and is used "
-                             "in differences only (load regulation at the pad, path resistance)"),
+                             "of the record; the pad mean only in differences (scope offset error about 25 mV)"),
         ("Ripple reference", f"TI: typical output ripple {RIPPLE_TYP_PCT[0]:g}–{RIPPLE_TYP_PCT[1]:g} % of VOUT, set "
                              "by the inductor ripple current ΔIL = (VIN − VOUT)·D / (L·f_sw) times the ESR of the "
                              "output capacitor; no limit for the IC itself"),
@@ -491,8 +486,7 @@ def build(data: dict, run_dir: Path, board_info: dict | None = None, checks: lis
         ("f_sw, duty, spread", "from the switch-node record: 1 / mean period between pulse starts (hysteresis "
                                "85 % / 60 % of the span, pulses shorter than 0.5 µs are ringing); spread = "
                                "(longest − shortest period) / mean period"),
-        ("Scope's own values", f"frequency, positive duty, Vpp, mean on screen · reference level "
-                               f"{fmt(ref, 0)} % (middle)"),
+        ("Scope's own values", "frequency, duty, Vpp and mean on screen as a cross-check"),
         ("Instruments", f"{(data.get('pico') or '').split(',mcu')[0]} · {data.get('scope') or ''}"),
         ("INA226 vs multimeter", " · ".join(
             f"{c['which'].upper()} {c['board']:.4f} V board / {c['dmm']:.4f} V meter = {c['dev_pct']:+.3f} % "
@@ -567,23 +561,16 @@ def build(data: dict, run_dir: Path, board_info: dict | None = None, checks: lis
         add("Line regulation ΔVLOAD", f"VIN {vins[0]:g} → {vins[-1]:g} V, per load", ch, *_span(lr), 1,
             "in VOUT limit", "mV")
     group_rule()
-    for ch in chans:
-        lr = [v[0] for v in C[ch]["load_reg"].values()]
-        di = [v[1] for v in C[ch]["load_reg"].values()]
-        add("Load regulation ΔVLOAD", f"LOAD1 → LOAD1+2 (ΔI {fmt(min(di) if di else None, 2)} A), per VIN", ch,
-            *_span(lr), 1, "in VOUT limit", "mV")
-    group_rule()
-    if any(C[ch]["pad_reg"] for ch in chans):
+    if any(C[ch]["pad_reg"] for ch in chans):     # at the pad; without the pad probe the INA value is all there is
         for ch in chans:
             pr = [v[0] for v in C[ch]["pad_reg"].values()]
-            add("Load regulation at the pad", "LOAD1 → LOAD1+2, per VIN (scope CH2 mean)", ch, *_span(pr), 1,
-                "in VOUT limit", "mV")
-        group_rule()
+            add("Load regulation at the pad", "LOAD1 → LOAD1+2, per VIN", ch, *_span(pr), 1, "in VOUT limit", "mV")
+    else:
         for ch in chans:
-            rp = list(C[ch]["r_path"].values())
-            add("Path resistance pad → LOAD", "VOUT trace + J2 jumper contacts, per VIN", ch, *_span(rp), 1,
-                "–", "mΩ")
-        group_rule()
+            lr = [v[0] for v in C[ch]["load_reg"].values()]
+            add("Load regulation ΔVLOAD", "LOAD1 → LOAD1+2, per VIN, incl. wiring", ch, *_span(lr), 1,
+                "in VOUT limit", "mV")
+    group_rule()
     if has_rip:
         lo_r, hi_r = (5.0 * x * 10 for x in RIPPLE_TYP_PCT)     # % of 5 V in mV
         for ch in chans:
@@ -605,8 +592,7 @@ def build(data: dict, run_dir: Path, board_info: dict | None = None, checks: lis
                        style=tstyle(ext, right_from=3), repeatRows=1))
     adj = [C[ch]["vlim"][3] for ch in chans if "ADJ" in C[ch]["vlim"][3]]
     story.append(P("Output voltage limits: 5-V version 7 V ≤ VIN ≤ 40 V, 0.2 A ≤ ILOAD ≤ 3 A"
-                   + (f"; {adj[0]}" if adj else "") + ". VLOAD is taken behind the Load Select jumper; the "
-                   "regulator's own output is the pad (load regulation at the pad).", "small"))
+                   + (f"; {adj[0]}" if adj else "") + ".", "small"))
 
     # ---- typical characteristics
     story += [PageBreak(), P("4  Typical characteristics", "h1"),
