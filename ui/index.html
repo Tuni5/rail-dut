@@ -50,7 +50,8 @@
 
   header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
            padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--rule); }
-  header h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  header h1 { font-size: 16px; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 8px; }
+  header h1 span { margin-left: -4px; }
   header h1 span { color: var(--muted); font-weight: 400; }
   .connections { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-left: auto; }
   .connection { display: flex; align-items: center; gap: 6px; }
@@ -232,7 +233,11 @@
 </head>
 <body>
 <header>
-  <h1>rail-dut <span>· LM2596 rail bench</span></h1>
+  <h1><svg class="tf-logo" viewBox="0 0 40 32" width="34" height="27" aria-label="Tony Frank">
+      <g fill="#C99A3E"><rect x="11" y="1" width="2.4" height="5" rx=".6"/><rect x="18.8" y="1" width="2.4" height="5" rx=".6"/><rect x="26.6" y="1" width="2.4" height="5" rx=".6"/><rect x="11" y="26" width="2.4" height="5" rx=".6"/><rect x="18.8" y="26" width="2.4" height="5" rx=".6"/><rect x="26.6" y="26" width="2.4" height="5" rx=".6"/></g>
+      <rect x="6" y="7" width="28" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="9.6" cy="10.6" r="1.2" fill="currentColor"/>
+      <text x="20.5" y="20.2" text-anchor="middle" font-family="Martian Mono, ui-monospace, monospace" font-weight="600" font-size="8.5" fill="currentColor">TF</text>
+    </svg>rail-dut <span>· LM2596 rail bench</span></h1>
   <div class="connections">
     <div class="connection"><i class="dot" id="pico-dot"></i><b>Pico</b>
       <select id="pico-port"></select><button class="btn small" id="pico-conn">Connect</button></div>

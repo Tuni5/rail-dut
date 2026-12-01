@@ -69,13 +69,8 @@ def build(boards: dict, checks: dict) -> bytes:
     def furniture(c, doc):
         c.saveState()
         w, h = c._pagesize
-        c.setFillColor(R.HEADER)
-        c.rect(0, h - 7 * mm, w, 7 * mm, stroke=0, fill=1)
-        c.setFillColor(colors.white)
-        c.setFont(BOLD, 8)
-        c.drawString(14 * mm, h - 4.7 * mm, T("rail-dut · LM2596 counterfeit campaign · results"))
-        c.setFont(FONT, 7.5)
-        c.drawRightString(w - 14 * mm, h - 4.7 * mm, T(f"measured {' – '.join(days)} · {len(nums)} boards"))
+        R.header_band(c, w, h, "rail-dut · LM2596 counterfeit campaign · results",
+                      f"measured {' – '.join(days)} · {len(nums)} boards")
         c.setFillColor(INK2)
         c.setFont(FONT, 6.8)
         c.drawString(14 * mm, 7 * mm, T(f"generated {gen} by rail-dut from the board run files · limits: TI LM2596 "

@@ -316,6 +316,45 @@ def legend(data, chans, w):
 
 
 # ---- page furniture ------------------------------------------------------------------------------
+LOGO_GOLD, LOGO_SILK = colors.HexColor("#C99A3E"), colors.HexColor("#E6E4DC")
+
+
+def draw_logo(c, x, y, h):
+    """The tonyfrank.com mark (site header, 40 x 32 units): a chip with gold pins and "TF", bottom left
+    at x, y, h high. Drawn with canvas primitives, so no SVG library is needed."""
+    k = h / 32.0
+
+    def X(u):
+        return x + u * k
+
+    def Y(v):                                  # SVG y runs down
+        return y + (32 - v) * k
+
+    c.saveState()
+    c.setFillColor(LOGO_GOLD)
+    for px in (11, 18.8, 26.6):
+        for py in (1, 26):
+            c.roundRect(X(px), Y(py + 5), 2.4 * k, 5 * k, 0.6 * k, stroke=0, fill=1)
+    c.setStrokeColor(LOGO_SILK)
+    c.setLineWidth(1.4 * k)
+    c.roundRect(X(6), Y(25), 28 * k, 18 * k, 2 * k, stroke=1, fill=0)
+    c.setFillColor(LOGO_SILK)
+    c.circle(X(9.6), Y(10.6), 1.2 * k, stroke=0, fill=1)
+    c.setFont(BOLD, 10 * k)
+    c.drawCentredString(X(20.3), Y(19.8), "TF")
+    c.restoreState()
+
+
+def header_band(c, w, h, left, right):
+    """Navy band at the top of every page: logo, title left, measurement and site right."""
+    c.setFillColor(HEADER)
+    c.rect(0, h - 7 * mm, w, 7 * mm, stroke=0, fill=1)
+    draw_logo(c, 12.5 * mm, h - 6.4 * mm, 5.8 * mm)
+    c.setFillColor(colors.white)
+    c.setFont(BOLD, 8)
+    c.drawString(21 * mm, h - 4.7 * mm, T(left))
+    c.setFont(FONT, 7.5)
+    c.drawRightString(w - 14 * mm, h - 4.7 * mm, T(right + " · tonyfrank.com"))
 class VLabel(Flowable):
     def __init__(self, text, h, w=9 * mm):
         super().__init__()
@@ -360,13 +399,8 @@ def build(data: dict, run_dir: Path, board_info: dict | None = None, checks: lis
     def furniture(c, doc):
         c.saveState()
         w, h = c._pagesize            # the page's own size: landscape pages too
-        c.setFillColor(HEADER)
-        c.rect(0, h - 7 * mm, w, 7 * mm, stroke=0, fill=1)
-        c.setFillColor(colors.white)
-        c.setFont(BOLD, 8)
-        c.drawString(14 * mm, h - 4.7 * mm, T(f"rail-dut · {title} · LM2596 characterization"))
-        c.setFont(FONT, 7.5)
-        c.drawRightString(w - 14 * mm, h - 4.7 * mm, T(f"measured {when} · run {data.get('stamp', '')}"))
+        header_band(c, w, h, f"rail-dut · {title} · LM2596 characterization",
+                    f"measured {when} · run {data.get('stamp', '')}")
         c.setFillColor(INK2)
         c.setFont(FONT, 6.8)
         c.drawString(14 * mm, 7 * mm, T(f"generated {gen} by rail-dut from the run file and its scope pictures · "
