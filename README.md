@@ -4,7 +4,7 @@ Bench GUI for rail-dut rev A: four LM2596 channels, two switched loads, two INA2
 The Pico switches and measures, the host runs the sequence and computes, the browser shows it.
 Same structure as shmoo-dut; the OWON driver (`host/bench/psu.py`, `common.py`) is taken over unchanged.
 
-**Built and measured by [Tony Frank](https://tonyfrank.com).** I design, bring up and measure FPGA and memory boards. Got one that doesn't behave? hello@tonyfrank.com
+**Built and measured by [Tony Frank](https://tonyfrank.com).** I design, bring up and measure FPGA and memory boards. Got one that doesn't behave? [Write to me](https://tonyfrank.com/#contact).
 
 ## Start
 
