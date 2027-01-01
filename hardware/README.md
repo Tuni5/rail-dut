@@ -1,5 +1,7 @@
 # rail-dut rev A
 
+![All five boards](../docs/five_boards.jpg)
+
 KiCad 10 project of the board. Open `rail-dut.kicad_pro`.
 
 - Four LM2596 channels with the same inductor, diode and capacitors. Channels 1 to 3 are fixed 5 V parts from TI, UMW and Tech Public. Channel 4 has the adjustable footprint for the part under test and is soldered by hand.

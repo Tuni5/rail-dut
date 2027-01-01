@@ -4,9 +4,13 @@ Test board and bench for LM2596 buck regulators: four channels, two switched loa
 The Pico switches and measures, the host runs the sequence and computes, the browser shows it.
 Same structure as shmoo-dut; the OWON driver (`host/bench/psu.py`, `common.py`) is taken over unchanged.
 
+![Board 1 on the bench: probes on channel 1, scope with switch node and ripple, lab supply and two load resistors](docs/bench.jpg)
+
 **Built and measured by [Tony Frank](https://tonyfrank.com).** I design, bring up and measure FPGA and memory boards. Got one that doesn't behave? [Write to me](https://tonyfrank.com/#contact).
 
 ## Result
+
+![Channel 4 of board 1 with a counterfeit regulator marked JM64RJ](docs/ch4_counterfeit.jpg)
 
 | At 16 V and 1 A | |
 |---|---|
