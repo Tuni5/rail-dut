@@ -1,10 +1,33 @@
-# rail-dut software
+# rail-dut
 
-Bench GUI for rail-dut rev A: four LM2596 channels, two switched loads, two INA226.
+Test board and bench for LM2596 buck regulators: four channels, two switched loads, two INA226. Made to find out what two counterfeit parts are worth.
 The Pico switches and measures, the host runs the sequence and computes, the browser shows it.
 Same structure as shmoo-dut; the OWON driver (`host/bench/psu.py`, `common.py`) is taken over unchanged.
 
 **Built and measured by [Tony Frank](https://tonyfrank.com).** I design, bring up and measure FPGA and memory boards. Got one that doesn't behave? [Write to me](https://tonyfrank.com/#contact).
+
+## Result
+
+| At 16 V and 1 A | |
+|---|---|
+| ![Genuine TI LM2596-ADJ: steady square wave at 150 kHz with a small ripple](docs/genuine_16v_1a.png) | ![Counterfeit: square wave at 43 kHz with a larger ripple](docs/counterfeit_16v_1a.png) |
+| Genuine TI LM2596-ADJ | Counterfeit |
+
+| Channel 4, all loaded points | Genuine (1 part) | Counterfeits (4 parts) |
+|---|---|---|
+| Switching frequency | 149 to 152 kHz | 28 to 83 kHz |
+| Output ripple, peak to peak | 15 to 34 mV | 52 to 112 mV |
+| Output voltage | 4.967 to 4.990 V | 4.938 to 5.043 V |
+| Efficiency | 78.7 to 82.8 % | 78.4 to 82.5 % |
+
+Output voltage and efficiency look fine. Frequency and ripple give the counterfeits away at every loaded point.
+
+![Frequency, ripple, regulation and efficiency of channel 4 on all five boards](docs/campaign_plots.png)
+
+- [`data/rail-dut_measurements.csv`](data/rail-dut_measurements.csv): all 240 points of the five boards, 29 and 30 November 2026.
+- [`reports/`](reports): one report per board with every scope picture, and the campaign report.
+- [`hardware/`](hardware): KiCad project and fabrication files of the board.
+- [Project page](https://tonyfrank.com/projects/rail-dut/) with the whole story.
 
 ## Start
 
